@@ -151,18 +151,15 @@ _BONZAI_ALIAS_ORDER = [
     "bonzai-executor", "bonzai-analyst", "bonzai-explorer", "bonzai-architect",
 ]
 
-# GPT generations are listed first. GPT tracks are parsed independently by
-# numeric release, then the other supported family order follows.
+# GPT generations are listed first. GPT tracks are ranked together within each
+# generation so same-release Luna/Sol/Terra variants stay in one release cohort.
 _FAMILY_ORDER = [
-    "gpt-6-luna", "gpt-6-sol", "gpt-6",
-    "gpt-5-luna", "gpt-5-sol", "gpt-5-terra", "gpt-5",
-    "claude-opus", "claude-sonnet", "claude-haiku",
-    "gemini-flash", "gemini-pro",
-    "glm", "mistral-codestral", "mistral-devstral",
+    "gpt-6-luna", "gpt-6-sol", "gpt-6", "gpt-5-luna", "gpt-5-sol", "gpt-5-terra", "gpt-5",
+    "claude-opus", "claude-sonnet", "claude-haiku", "gemini", "gemini-flash", "gemini-pro",
+    "gpt-4", "glm", "mistral-codestral", "mistral-devstral",
 ]
 
-# Number of numeric releases per recognized family retained in the picker.
-# Same-release IDs with distinct model tracks remain distinct picker choices.
+# Number of newest numeric release cohorts shown at the top for flagship vendors.
 _MAX_VERSIONS_PER_FAMILY = 3
 
 # Claude ids that spell the version BEFORE the family (claude-3-haiku,
@@ -239,7 +236,12 @@ def _tier1_family(m: str):
         return None, None
     if m.startswith("o"):
         return None, None
-    g = re.match(r"^gemini-(\d+(?:\.\d+)?)-(pro|flash)$", m)
+    # Gemini 4's codenames are variants of the same major release cohort.
+    # Keep their API IDs untouched, but rank them together above Gemini 3.x.
+    g = re.match(r"^gemini-(\d+)-(hydrogen|carbon|argon|neon)$", m)
+    if g:
+        return "gemini", (int(g.group(1)), 0)
+    g = re.match(r"^gemini-(\d+(?:\.\d+)?)-([a-z][a-z0-9-]*)$", m)
     if g:
         return f"gemini-{g.group(2)}", _numeric_version(g.group(1))
     if re.match(r"^glm-\d+(?:\.\d+)?$", m):
@@ -257,102 +259,90 @@ def _valid_model_id(value) -> bool:
 
 
 def _build_smart_shortlist(raw_models: list[str]) -> list[str]:
-    """Build a compact ordered provider list: aliases, then recent versions."""
+    """Order Bonzai aliases, newest core-vendor releases, then other chat IDs."""
     from collections import defaultdict
 
-    # 1. Drop pure duplicates and non-chat models; dedupe Claude naming schemes.
-    seen_claude: dict = {}
+    # Keep real selectable catalog IDs, remove routes/non-chat entries, and
+    # collapse duplicate Claude naming schemes without rewriting model IDs.
     kept: list[str] = []
     seen_ids: set[str] = set()
-    for m in raw_models:
-        if not _valid_model_id(m) or m in seen_ids:
+    claude_ids: dict[str, str] = {}
+    for model in raw_models:
+        if not _valid_model_id(model) or model in seen_ids:
             continue
-        seen_ids.add(m)
-        if _DUPLICATE.search(m) or _NON_CHAT.search(m):
+        seen_ids.add(model)
+        if _DUPLICATE.search(model) or _NON_CHAT.search(model):
             continue
-        key, _ = _claude_identity(m)
-        if key:
-            if key in seen_claude:
-                # Already have this model; prefer the 'claude-<fam>-<a>-<b>' spelling.
-                prev = seen_claude[key]
-                if re.match(r"^claude-(sonnet|opus|haiku)-\d", m) and prev != m:
-                    kept[kept.index(prev)] = m
-                    seen_claude[key] = m
-                continue
-            seen_claude[key] = m
-            kept.append(m)
-        else:
-            kept.append(m)
+        if _CLAUDE_VERSION_FIRST.match(model):
+            continue
+        identity, _version = _claude_identity(model)
+        if identity and identity in claude_ids:
+            previous = claude_ids[identity]
+            if re.match(r"^claude-(sonnet|opus|haiku)-\d", model):
+                kept[kept.index(previous)] = model
+                claude_ids[identity] = model
+            continue
+        if identity:
+            claude_ids[identity] = model
+        kept.append(model)
 
-    # 1b. Any version-first Claude id still standing had no family-first
-    #     counterpart to be deduped against, so showing it would put a second
-    #     word order ("3 Haiku") next to "Haiku 4 5" in the picker.
-    kept = [m for m in kept if not _CLAUDE_VERSION_FIRST.match(m)]
+    aliases = [model for model in _BONZAI_ALIAS_ORDER if model in kept]
+    gpt: dict[str, dict[tuple[int, ...], list[str]]] = defaultdict(lambda: defaultdict(list))
+    claude: dict[str, dict[tuple[int, ...], list[str]]] = defaultdict(lambda: defaultdict(list))
+    gemini: dict[tuple[int, ...], list[str]] = defaultdict(list)
+    family_rank = {family: index for index, family in enumerate(_FAMILY_ORDER)}
 
-    # 2. Keep each recognized track's three newest releases and all real
-    # variants within each release. Track order comes from _FAMILY_ORDER.
-    groups: dict = defaultdict(list)
-    for m in kept:
-        fam, ver = _tier1_family(m)
-        if fam:
-            groups[fam].append((ver, m))
+    for model in kept:
+        if model in aliases:
+            continue
+        family, version = _tier1_family(model)
+        if family is None or version is None:
+            continue
+        generation = re.match(r"^gpt-(5|6)", family)
+        if generation:
+            # Count Luna/Sol/Terra variants together within each GPT generation.
+            gpt[generation.group(1)][version].append(model)
+        elif family and family.startswith("claude-"):
+            claude[family][version].append(model)
+        elif family == "gemini" or family.startswith("gemini-"):
+            gemini[version].append(model)
 
-    buckets_by_track: dict[str, list[list[str]]] = {}
-    for family in _FAMILY_ORDER:
-        by_version: dict = defaultdict(list)
-        for version, model in groups.get(family, []):
-            by_version[version].append(model)
-        versions = sorted(by_version, reverse=True)[:_MAX_VERSIONS_PER_FAMILY]
-        buckets_by_track[family] = [sorted(by_version[version]) for version in versions]
+    def newest(groups: dict, limit: int) -> list[str]:
+        result: list[str] = []
+        for version in sorted(groups, reverse=True)[:limit]:
+            result.extend(sorted(groups[version], key=str.casefold))
+        return result
 
-    # Keep Claude's newest release block first. GPT releases sort numerically
-    # across the generation tracks; exact ties sort by family name so Luna
-    # precedes Sol. IDs remain separate selectable catalog entries.
-    claude_families = [family for family in _FAMILY_ORDER if family.startswith("claude-")]
-    claude_latest = [
-        model
-        for family in claude_families
-        for model in (buckets_by_track[family][0] if buckets_by_track[family] else [])
-    ]
-    gpt_families = [family for family in _FAMILY_ORDER if family.startswith("gpt-")]
-    gpt_rows: list[tuple[tuple[int, ...], str, str]] = []
-    for family in gpt_families:
-        versions = sorted({version for version, _model in groups.get(family, [])}, reverse=True)
-        retained_versions = set(versions[:_MAX_VERSIONS_PER_FAMILY])
-        gpt_rows.extend(
-            (version, family, model)
-            for version, model in groups.get(family, [])
-            if version in retained_versions
+    gpt_models: list[str] = []
+    for generation in sorted(gpt, key=int, reverse=True):
+        gpt_models.extend(newest(gpt[generation], _MAX_VERSIONS_PER_FAMILY))
+
+    claude_models: list[str] = []
+    for family in ("claude-opus", "claude-sonnet", "claude-haiku"):
+        claude_models.extend(newest(claude[family], _MAX_VERSIONS_PER_FAMILY))
+
+    gemini_models = newest(gemini, _MAX_VERSIONS_PER_FAMILY)
+    selected = set(aliases + gpt_models + claude_models + gemini_models)
+
+    # Keep every other chat ID available after the newest flagship cohorts.
+    # Known families sort by their established order, then unknown vendors sort
+    # deterministically by family, numeric version, and their real model ID.
+    tail = [model for model in kept if model not in selected]
+
+    def tail_key(model: str):
+        family, version = _tier1_family(model)
+        family_name = family or model.split("-", 1)[0]
+        return (
+            family_rank.get(family_name, len(family_rank)),
+            family_name.casefold(),
+            tuple(-part for part in (version or (0,))),
+            model.casefold(),
         )
-    gpt_rows.sort(key=lambda row: (tuple(-part for part in row[0]), row[1].casefold(), row[2].casefold()))
-    gpt_models = [model for _version, _family, model in gpt_rows]
 
-    other_families = [family for family in _FAMILY_ORDER if family not in claude_families and not family.startswith("gpt-")]
-
-    # Keep older Claude releases together after the flagship block. Other
-    # families are sorted globally by numeric release. The previous family
-    # bucket walk made Gemini 3.7 Flash appear below unrelated models.
-    claude_remaining: list[str] = []
-    for release_index in range(1, _MAX_VERSIONS_PER_FAMILY):
-        for family in claude_families:
-            if release_index < len(buckets_by_track[family]):
-                claude_remaining.extend(buckets_by_track[family][release_index])
-
-    family_rank = {family: index for index, family in enumerate(other_families)}
-    other_rows: list[tuple[tuple[int, ...], int, str]] = []
-    for family in other_families:
-        model_versions = {model: version for version, model in groups[family]}
-        for bucket in buckets_by_track[family]:
-            for model in bucket:
-                version = model_versions[model]
-                other_rows.append((version, family_rank[family], model))
-    other_rows.sort(key=lambda row: (row[1], tuple(-part for part in row[0]), row[2].casefold()))
-    other_models = [model for _version, _family_rank, model in other_rows]
-
-    ordered_models = claude_latest + gpt_models + claude_remaining + other_models
-    ordered_models = [m for m in ordered_models if not m.startswith(("gpt-4", "o"))]
-    aliases = [m for m in _BONZAI_ALIAS_ORDER if m in kept]
-    return aliases + ordered_models
+    tail.sort(
+        key=tail_key
+    )
+    return aliases + gpt_models + claude_models + gemini_models + tail
 
 
 

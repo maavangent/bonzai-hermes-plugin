@@ -205,15 +205,15 @@ Restart Hermes afterwards.
 
 ## Which Models You See
 
-- **Picker ordering follows the current curated rule.** Live Bonzai aliases lead in the requested order. Claude stays grouped by subtype; numeric model versions descend within each Claude/Gemini/GLM family. GPT versions descend numerically by model track, with Luna before Sol when versions tie. The newest three recognized releases are retained; GPT-4, O-series, lightweight and unclassified IDs are omitted. Other recognized families follow.
+- **Picker ordering follows the live catalog.** Bonzai aliases lead in the requested order. The newest three release cohorts are shown first for GPT (tracks grouped within each generation), Claude (separately for Opus, Sonnet and Haiku), and Gemini (Gemini 4 codenames are variants in one cohort). Remaining valid chat IDs follow, so older versions and new vendor families stay selectable. Non-chat models, backend/region/date duplicates and duplicate Claude naming schemes are filtered; model IDs are never rewritten.
 
 The provider returns only real, selectable model IDs. Hermes has no provider-level non-selectable divider row, so the plugin doesn't add fake IDs. Search remains available with **CMD+SHIFT+M**.
 
 - **Alias order:** `bonzai-executor`, `bonzai-analyst`, `bonzai-explorer`, `bonzai-architect`, when present.
-- **GPT-6 and GPT-5** are ordered newest generation first, by version within each track, with Luna before Sol on ties. The base generation ID stays distinct if Bonzai returns one.
+- **GPT generations** are ordered newest first. The newest releases across Luna/Sol/Terra tracks are grouped together; actual Bonzai IDs stay unchanged.
 - Alias targets are not hardcoded; Bonzai can reroute them server-side.
 
-**Also filtered out:** non-chat endpoints, compliance-bypassing IDs, backend/region/date duplicates, duplicate Claude naming schemes, lightweight variants, GPT-4, O-series, and unclassified IDs. The plugin doesn't rewrite catalog model IDs.
+**Also filtered out:** non-chat endpoints, compliance-bypassing IDs, backend/region/date duplicates, duplicate Claude naming schemes, and alternate version-first Claude IDs. Older chat models, lightweight variants, O-series, GPT-4 and newly introduced model families remain available below the newest cohorts. The plugin doesn't rewrite catalog model IDs.
 
 Successful fetches and validated metadata snapshots are cached atomically in `$HERMES_HOME/bonzai_models_cache.json` for offline resilience, bound to the current profile and credential fingerprint. Refresh Models clears the in-process memo. An older unbound cache needs one successful online fetch after upgrading. Credential-specific catalog limits are not copied into Hermes' singleton provider metadata: the current request-sizing hook receives a model but no credential. Request caps therefore use declared provider-wide limits and measured static exceptions until a credential-aware SDK contract is available.
 
@@ -235,7 +235,7 @@ The Key Manager backend avoids Hermes' profile-scoped numbered environment-key s
 | `key-manager/desktop/plugin.js` | Hermes Desktop Key Manager extension and key switches |
 | `CHANGELOG.md` | Provider and Key Manager release history |
 | `docs/plans/2026-10-08-picker-and-session-key-analysis.md` | Picker and session-key implementation evidence and verification |
-| `tests/test_shortlist.py` | Ordering and filter regression tests |
+| `tests/test_shortlist.py` | Ordering, release-cohort and filter regression tests |
 
 ## Verification
 

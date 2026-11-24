@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Model picker now leads with the newest three GPT, Claude and Gemini release cohorts from Bonzai's live chat catalog. GPT tracks and Gemini 4 codenames are grouped as variants; Bonzai aliases remain first, and other chat IDs remain selectable after the core vendors.
+
 ## Provider 2.11.0 / Key Manager 2.1.0 (2026-11-17)
 
 - Fresh installations default to Luna 6.0 (`gpt-6-luna`); existing model selections remain unchanged.
