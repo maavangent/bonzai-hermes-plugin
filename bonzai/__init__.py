@@ -81,7 +81,7 @@ def _offline_cache_path():
         return Path(home) / _OFFLINE_CACHE_NAME
 
 
-def _store_offline_models(models: list, *, api_key: str, items: list | None = None) -> None:
+def _store_offline_models(models: list, *, api_key: str, items: list | None = None, metadata: list | None = None) -> None:
     """Persist a successful fetch. Best-effort: never breaks a good fetch."""
     import tempfile
 
@@ -89,10 +89,16 @@ def _store_offline_models(models: list, *, api_key: str, items: list | None = No
     try:
         path = _offline_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        # json.dumps uses the C encoder; json.dump(handle) streams through the
+        # pure-Python encoder and is ~10x slower for the same bytes.
+        payload = json.dumps({
+            "models": list(models), "ts": time.time(), "credential": _cache_key(api_key),
+            "items": metadata if metadata is not None else _catalog_metadata(items),
+        })
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
-            json.dump({"models": list(models), "ts": time.time(), "credential": _cache_key(api_key), "items": _catalog_metadata(items)}, handle)
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -292,10 +298,13 @@ def _build_smart_shortlist(raw_models: list[str]) -> list[str]:
     gemini: dict[tuple[int, ...], list[str]] = defaultdict(list)
     family_rank = {family: index for index, family in enumerate(_FAMILY_ORDER)}
 
+    # Classify each ID once; the tail sort below reuses the result.
+    families = {model: _tier1_family(model) for model in kept}
+    alias_set = set(aliases)
     for model in kept:
-        if model in aliases:
+        if model in alias_set:
             continue
-        family, version = _tier1_family(model)
+        family, version = families[model]
         if family is None or version is None:
             continue
         generation = re.match(r"^gpt-(5|6)", family)
@@ -330,7 +339,7 @@ def _build_smart_shortlist(raw_models: list[str]) -> list[str]:
     tail = [model for model in kept if model not in selected]
 
     def tail_key(model: str):
-        family, version = _tier1_family(model)
+        family, version = families[model]
         family_name = family or model.split("-", 1)[0]
         return (
             family_rank.get(family_name, len(family_rank)),
@@ -458,6 +467,28 @@ def _classify_bonzai_error(
     return None
 
 
+_TLS_CONTEXT = None
+_MAX_CATALOG_BYTES = 4 * 1024 * 1024
+
+
+def _tls_context():
+    """Return one verifying TLS context for the process.
+
+    Loading the CA bundle costs ~12 ms (100+ ms on efficiency cores) and the
+    result is identical every time. A configured SSLContext is safe to share
+    across threads; verification settings are never changed after creation.
+    """
+    global _TLS_CONTEXT
+    if _TLS_CONTEXT is None:
+        try:
+            import certifi
+            context = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            context = ssl.create_default_context()
+        _TLS_CONTEXT = context
+    return _TLS_CONTEXT
+
+
 def _open_catalog(request, *, timeout, ssl_context):
     """Use Hermes' redirect policy, failing closed on legacy builds."""
     try:
@@ -555,23 +586,25 @@ class BonzaiProfile(ProviderProfile):
         # up-to-date bundle when available; otherwise fall back to the
         # system default. We NEVER disable verification — on failure the
         # except-block below returns None (caller uses fallback models).
-        try:
-            import certifi
-            ctx = ssl.create_default_context(cafile=certifi.where())
-        except Exception:
-            ctx = ssl.create_default_context()
+        ctx = _tls_context()
 
         try:
             with _open_catalog(req, timeout=timeout, ssl_context=ctx) as resp:
-                data = json.loads(resp.read().decode())
+                # Bound memory: the live catalog is ~25 KB; a broken or hostile
+                # response must not be buffered without limit.
+                body = resp.read(_MAX_CATALOG_BYTES + 1)
+            if len(body) > _MAX_CATALOG_BYTES:
+                raise ValueError("Bonzai model catalog exceeds size limit")
+            data = json.loads(body)
 
             items = data if isinstance(data, list) else data.get("data", [])
             raw_models = [m["id"] for m in items if isinstance(m, dict) and _valid_model_id(m.get("id"))]
 
             if raw_models:
                 shortlist = _build_smart_shortlist(raw_models)
-                _CACHE[cache_key] = {"models": shortlist, "ts": now, "items": _catalog_metadata(items)}
-                _store_offline_models(shortlist, api_key=api_key, items=items)
+                metadata = _catalog_metadata(items)
+                _CACHE[cache_key] = {"models": shortlist, "ts": now, "items": metadata}
+                _store_offline_models(shortlist, api_key=api_key, metadata=metadata)
                 logger.info("Bonzai: smart shortlist built with %d models", len(shortlist))
                 return list(shortlist)
 

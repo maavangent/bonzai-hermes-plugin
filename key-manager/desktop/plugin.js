@@ -177,7 +177,13 @@ async function request(ctx, path, options) {
   }
 }
 
-function useKeyState(ctx) {
+// Background polling is only a safety net: session.info events push model
+// changes and every key mutation here invalidates its queries. Poll slowly,
+// from one mounted view only (each observer runs its own timer), and refetch
+// when the window regains focus so another window's changes still appear.
+const SAFETY_POLL_MS = 60_000;
+
+function useKeyState(ctx, { poll = true } = {}) {
   const runtimeSessionId = useValue(host.state.focusedSessionId);
   const storedSessionId = useValue(host.state.focusedStoredSessionId);
   const sessionOwner = useValue(host.state.focusedSessionOwner);
@@ -194,7 +200,9 @@ function useKeyState(ctx) {
   const sessions = useQuery({
     queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey],
     queryFn: () => request(ctx, "/sessions"),
-    refetchInterval: 5000,
+    refetchInterval: poll ? SAFETY_POLL_MS : false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: poll ? true : "always",
     enabled: ownerMatchesPluginScope,
   });
   const entries = useMemo(() => credentialsFrom(credentials.data), [credentials.data]);
@@ -206,7 +214,9 @@ function useKeyState(ctx) {
   const infoQuery = useQuery({
     queryKey: infoKey,
     enabled: ownerMatchesPluginScope && Boolean(runtimeSessionId),
-    refetchInterval: 10000,
+    refetchInterval: poll ? SAFETY_POLL_MS : false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: poll ? true : "always",
     queryFn: async () => {
       const route = await requestOwnerRoute(sessionOwner, identity);
       if (!scopeMatches(identity) || !sameSessionIdentity(identity, getActiveSessionIdentity())) throw new Error("The focused chat changed.");
@@ -483,7 +493,9 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
 
 function Manager({ ctx }) {
   const queryClient = useQueryClient();
-  const { storedSessionId, sessionOwner, ownerMatchesPluginScope, profile, connectionId, credentials, entries, activeSlug, activeLabel, selectedLabel, missing } = useKeyState(ctx);
+  // The status chip is always mounted and owns the safety poll; the manager
+  // shares its query cache and refetches on mount, focus and its own writes.
+  const { storedSessionId, sessionOwner, ownerMatchesPluginScope, profile, connectionId, credentials, entries, activeSlug, activeLabel, selectedLabel, missing } = useKeyState(ctx, { poll: false });
   const scopedQueryKey = (prefix) => [...prefix, connectionId ?? null, profile ?? null];
   const activeIdentity = () => ({
     runtimeId: host.state.focusedSessionId.get(),

@@ -143,3 +143,10 @@ def test_pending_alias_cannot_be_removed_before_deferred_switch_settles(report):
     s=scenario(report,'pending-remove')
     assert not any(c.get('method')=='DELETE' for c in s['calls'])
     assert not any(c.get('path','').startswith('/sessions/') for c in s['calls'])
+def test_background_polling_stays_within_budget():
+    """The status chip is always mounted; polling must stay a slow safety net."""
+    run = subprocess.run(['node','--no-warnings',str(REPO/'tests/js/measure_polling.mjs'),str(PLUGIN)],capture_output=True,text=True,check=True,timeout=30)
+    results = {r['label']: r for r in json.loads(run.stdout)}
+    assert results['status chip only']['calls_per_hour'] <= 180
+    # Opening the manager must not add a second set of timers.
+    assert results['chip + open manager']['calls_per_hour'] == results['status chip only']['calls_per_hour']

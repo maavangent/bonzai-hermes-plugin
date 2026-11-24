@@ -85,7 +85,7 @@ def test_in_process_cache_is_scoped_per_key(plugin, monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def read(self):
+        def read(self, _size=-1):
             return self.body
 
     def urlopen(request, **_kwargs):
@@ -107,7 +107,7 @@ def test_in_process_cache_restores_its_credential_metadata(plugin, monkeypatch):
         def __init__(self, limit): self.limit = limit
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self): return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_output_tokens": self.limit}]}).encode()
+        def read(self, _size=-1): return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_output_tokens": self.limit}]}).encode()
     monkeypatch.setattr(plugin, "_open_catalog", lambda request, **k: Response(4096 if request.get_header("Authorization").endswith("a") else 8192))
     plugin.bonzai.fetch_models(api_key="synthetic-a")
     plugin.bonzai.fetch_models(api_key="synthetic-b")
@@ -123,7 +123,7 @@ def test_credential_catalog_limits_do_not_mutate_provider_wide_metadata(plugin, 
         def __init__(self, limited): self.limited = limited
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self):
+        def read(self, _size=-1):
             item: dict = {"id": "gpt-6.1-sol", "mode": "chat"}
             if self.limited:
                 item.update(max_input_tokens=200000, max_output_tokens=4096)
@@ -147,7 +147,7 @@ def test_profile_switch_cannot_inherit_catalog_metadata(plugin, monkeypatch, tmp
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self):
+        def read(self, _size=-1):
             return b'{"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_output_tokens": 4096}]}'
     monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: Response())
     plugin.bonzai.fetch_models(api_key="synthetic")
@@ -175,7 +175,7 @@ def test_catalog_fetch_uses_hermes_credential_safe_opener(plugin, monkeypatch):
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self): return b'{"data": [{"id": "gpt-6.1-sol"}]}'
+        def read(self, _size=-1): return b'{"data": [{"id": "gpt-6.1-sol"}]}'
     def open_safe(request, **kwargs):
         calls.append((request, kwargs))
         return Response()
@@ -254,7 +254,7 @@ def test_offline_start_restores_catalog_metadata(plugin, monkeypatch):
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self):
+        def read(self, _size=-1):
             return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_input_tokens": 200000, "max_output_tokens": 4096}]}).encode()
 
     monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: Response())
@@ -285,7 +285,7 @@ def test_invalid_live_catalog_does_not_replace_last_good_cache(plugin, monkeypat
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_): return False
-        def read(self): return b'{"data": [{"id": null}, {"id": "gpt-6.1-sol\\n"}]}'
+        def read(self, _size=-1): return b'{"data": [{"id": null}, {"id": "gpt-6.1-sol\\n"}]}'
     monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: Response())
     assert plugin.bonzai.fetch_models(api_key="dummy") == ["gpt-6.1-sol"]
     assert plugin._load_offline_models(api_key="dummy") == ["gpt-6.1-sol"]
@@ -326,3 +326,41 @@ def test_a_corrupt_offline_cache_is_ignored_rather_than_raising(plugin, tmp_path
     (tmp_path / "bonzai_models_cache.json").write_text("{not json")
 
     assert plugin._load_offline_models(api_key="dummy") is None
+
+
+def test_oversized_catalog_is_rejected_without_unbounded_buffering(plugin, monkeypatch):
+    plugin._store_offline_models(["gpt-6.1-sol"], api_key="dummy")
+    requested = []
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self, size=-1):
+            requested.append(size)
+            return b" " * (plugin._MAX_CATALOG_BYTES + 1)
+
+    monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: Response())
+    assert plugin.bonzai.fetch_models(api_key="dummy") == ["gpt-6.1-sol"]
+    assert requested == [plugin._MAX_CATALOG_BYTES + 1]
+
+
+def test_tls_context_is_built_once_and_keeps_verification(plugin, monkeypatch):
+    import ssl
+    plugin._TLS_CONTEXT = None
+    contexts = []
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self, _size=-1): return b'{"data": [{"id": "gpt-6.1-sol"}]}'
+
+    def opener(_request, *, timeout, ssl_context):
+        contexts.append(ssl_context)
+        return Response()
+
+    monkeypatch.setattr(plugin, "_open_catalog", opener)
+    for key in ("first-key", "second-key"):
+        plugin._CACHE.clear()
+        plugin.bonzai.fetch_models(api_key=key)
+    assert len(contexts) == 2 and contexts[0] is contexts[1]
+    assert contexts[0].verify_mode == ssl.CERT_REQUIRED and contexts[0].check_hostname

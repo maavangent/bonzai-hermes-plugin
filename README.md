@@ -2,7 +2,7 @@
 
 This repository includes the Bonzai provider, installer, Key Manager backend and Hermes Desktop companion extension. Hermes Desktop core model-picker changes are maintained separately in the Hermes repository.
 
-Current versions: **provider 2.11.0**, **Key Manager 2.1.0**.
+Current versions: **provider 2.11.1**, **Key Manager 2.1.1**.
 
 Works on **macOS, Linux and Windows**.
 
@@ -138,7 +138,7 @@ If you or your colleagues already have an older version of the Bonzai plugin ins
 2. Download and extract a fresh ZIP from the link above, or run `git pull --ff-only` in your existing checkout.
 3. Run the macOS `.command` or Windows `.cmd` launcher. Choose **Install / Update Bonzai**, then **Keep as default iO key** when prompted for an existing key. Existing client keys and model selections are preserved.
 4. Quit Hermes Desktop completely and reopen it.
-5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.0) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
+5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.1) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
 6. Open **Bonzai: Select client key** from the command palette. Test key switching in a short chat: default → client → default. The selected model should stay unchanged. **Selected** identifies your recorded choice, not verified billing; a chat without an explicit choice can still show **Key unverified**.
 
 Do not paste API keys into a chat or send screenshots containing unmasked keys. The installer does not replace an existing model default with Luna 6.0; that default applies only to a fresh setup.

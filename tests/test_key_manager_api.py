@@ -693,3 +693,19 @@ def test_migration_retry_reuses_stable_aliases_after_pool_save_failure(api, monk
     module.migrate_legacy_pool_entries()
     assert _config(home)["model_aliases"] == aliases_before
     assert len(aliases_before) == 2
+
+
+def test_listing_without_legacy_rows_skips_migration_locks(api, monkeypatch):
+    module, client, _home = api
+    calls = []
+    monkeypatch.setattr(module, "migrate_legacy_pool_entries", lambda: calls.append(1) or 0)
+    assert client.get("/credentials").json()["migrated"] == 0
+    assert calls == []
+
+
+def test_read_only_listing_does_not_mutate_shared_config_cache(api):
+    module, client, home = api
+    (home / "config.yaml").write_text("model:\n  default: gpt-6-luna\n")
+    client.get("/credentials")
+    client.post("/credentials/test-stored", json={"id": "missing"})
+    assert "model_aliases" not in module._read_config()

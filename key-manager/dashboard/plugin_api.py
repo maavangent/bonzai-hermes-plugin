@@ -135,8 +135,29 @@ def _aliases(cfg: dict) -> dict:
     return aliases
 
 
+def _alias_view(cfg: dict) -> dict:
+    """Aliases for read-only callers; never writes into ``cfg``."""
+    aliases = cfg.get("model_aliases")
+    return aliases if isinstance(aliases, dict) else {}
+
+
+def _read_config() -> dict:
+    """Config for paths that never mutate or save it.
+
+    ``load_config()`` deep-copies the full merged defaults on every call, which
+    dominated the Key Manager's list/test/select requests. The read-only view
+    skips that copy; callers must treat the result (and everything nested in
+    it) as immutable. Older Hermes builds without it keep the copying reader.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+    except ImportError:
+        return load_config()
+    return load_config_readonly()
+
+
 def _client_alias(cfg: dict, slug: str) -> dict:
-    entry = _aliases(cfg).get(slug)
+    entry = _alias_view(cfg).get(slug)
     if slug in RESERVED_SLUGS or not _is_bonzai_client_alias(entry):
         raise HTTPException(status_code=404, detail="Client key not found")
     return entry
@@ -147,7 +168,7 @@ def _client_alias(cfg: dict, slug: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _public_default(cfg: dict, env: dict[str, str]) -> dict:
-    alias = _aliases(cfg).get(DEFAULT_SLUG)
+    alias = _alias_view(cfg).get(DEFAULT_SLUG)
     key = _default_key(env)
     return {
         "id": DEFAULT_SLUG,
@@ -238,6 +259,21 @@ def _legacy_slug(row: dict, aliases: dict) -> str:
     return slug
 
 
+def _has_legacy_pool_entries() -> bool:
+    """Lock-free probe so the common no-legacy case skips both locks.
+
+    auth.json is replaced atomically, so an unlocked read sees a complete
+    snapshot. A row added concurrently is migrated on the next listing; the
+    locked migration re-reads the store before changing anything.
+    """
+    try:
+        pools = _load_auth_store().get("credential_pool")
+    except Exception:
+        return True  # Let the locked path surface the real error.
+    rows = pools.get(PROVIDER) if isinstance(pools, dict) else None
+    return isinstance(rows, list) and any(isinstance(row, dict) and _is_manual(row.get("source")) for row in rows)
+
+
 @_serialized_mutation
 def migrate_legacy_pool_entries() -> int:
     """Move manual Bonzai pool rows (Key Manager <= 1.x) into aliases.
@@ -326,17 +362,29 @@ class RenameCredentialRequest(_NonBlankModel):
     label: str = Field(min_length=1, max_length=100)
 
 
+_TLS_CONTEXT = None
+
+
+def _tls_context():
+    """One verifying TLS context per process; CA loading costs ~12-100 ms."""
+    global _TLS_CONTEXT
+    if _TLS_CONTEXT is None:
+        try:
+            import certifi
+            context = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            context = ssl.create_default_context()
+        _TLS_CONTEXT = context
+    return _TLS_CONTEXT
+
+
 def key_checker(api_key: str) -> dict:
     """Validate a candidate key without persisting or returning it."""
     request = urllib.request.Request(
         CHECK_URL,
         headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
     )
-    try:
-        import certifi
-        context = ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        context = ssl.create_default_context()
+    context = _tls_context()
     try:
         try:
             from hermes_cli.urllib_security import open_credentialed_url
@@ -361,13 +409,13 @@ def key_checker(api_key: str) -> dict:
 
 @router.get("/credentials")
 def list_credentials() -> dict:
-    migrated = migrate_legacy_pool_entries()
-    cfg = load_config()
+    migrated = migrate_legacy_pool_entries() if _has_legacy_pool_entries() else 0
+    cfg = _read_config()
     env = _read_env_file()
     clients = sorted(
         (
             _public_client(slug, entry, env)
-            for slug, entry in _aliases(cfg).items()
+            for slug, entry in _alias_view(cfg).items()
             if isinstance(slug, str) and slug not in RESERVED_SLUGS and _is_bonzai_client_alias(entry)
         ),
         key=lambda item: item["label"].lower(),
@@ -411,7 +459,7 @@ def test_stored_credential(request: TestStoredCredentialRequest) -> dict:
     if request.id == DEFAULT_SLUG:
         api_key = _default_key(env)
     else:
-        entry = _client_alias(load_config(), request.id)
+        entry = _client_alias(_read_config(), request.id)
         api_key = env.get(str(entry["key_env"]).strip(), "").strip()
     if not api_key:
         raise HTTPException(status_code=409, detail="This key has no stored value")
@@ -423,7 +471,7 @@ def activate_credential(slug: str) -> dict:
     """Return the alias to switch to. Kept for Desktop companions <= 1.x."""
     if slug == DEFAULT_SLUG:
         return {"slug": DEFAULT_SLUG, "label": DEFAULT_LABEL}
-    entry = _client_alias(load_config(), slug)
+    entry = _client_alias(_read_config(), slug)
     return {"slug": slug, "label": str(entry.get("label") or slug)}
 
 
@@ -607,7 +655,7 @@ def set_session_key(session_id: str, request: SetSessionKeyRequest) -> dict:
     if len(slug) > 100 or not _SLUG_RE.fullmatch(slug):
         raise HTTPException(status_code=422, detail="Invalid key alias")
     if slug != DEFAULT_SLUG:
-        entry = _client_alias(load_config(), slug)
+        entry = _client_alias(_read_config(), slug)
         if not _read_env_file().get(str(entry["key_env"]).strip(), "").strip():
             raise HTTPException(status_code=409, detail="This client key has no stored value")
 

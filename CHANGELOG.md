@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## Provider 2.11.1 / Key Manager 2.1.1 (2026-11-20)
 
 - Model picker now leads with the newest three GPT, Claude and Gemini release cohorts from Bonzai's live chat catalog. GPT tracks and Gemini 4 codenames are grouped as variants; Bonzai aliases remain first, and other chat IDs remain selectable after the core vendors.
+- Lower background footprint: the Key Manager polls once a minute from the status chip only (was every 5 s and 10 s, doubled while the manager was open) and refetches on window focus. Catalog fetches reuse one verifying TLS context, write the offline cache with the C JSON encoder and cap the catalog response at 4 MB. Key listing skips the migration locks and config deep copy when no legacy pool rows exist. Added `tools/bench_perf.py` and `tests/js/measure_polling.mjs`.
 
 ## Provider 2.11.0 / Key Manager 2.1.0 (2026-11-17)
 
