@@ -543,6 +543,16 @@ class BonzaiProfile(ProviderProfile):
         """Honor Hermes' explicit refresh while retaining offline resilience."""
         _CACHE.clear()
 
+    def client_shortlist(self, api_key: str, *, timeout: float = 5.0) -> list[str] | None:
+        """Shortlist for a client key, for the Key Manager's per-key picker group.
+
+        Uses the client's own key (catalogs differ per key) but never writes the
+        offline cache, which belongs to the default key. None on any failure.
+        """
+        if not api_key:
+            return None
+        return self._fetch_shortlist(api_key, timeout=timeout, persist=False)
+
     def fetch_models(
         self,
         *,
@@ -556,8 +566,6 @@ class BonzaiProfile(ProviderProfile):
         caller can fall back to the static _PROVIDER_MODELS list (base class
         contract as of Hermes 0.16+).
         """
-        now = time.time()
-
         if not api_key:
             api_key = _scoped_env(_API_KEY_ENV_VAR)
 
@@ -565,6 +573,17 @@ class BonzaiProfile(ProviderProfile):
             logger.warning("Bonzai: no API key available for model fetch")
             return None
 
+        shortlist = self._fetch_shortlist(api_key, timeout=timeout, persist=True)
+        if shortlist:
+            return shortlist
+        cached = _load_offline_models(api_key=api_key)
+        if cached:
+            logger.info("Bonzai: using last-known-good model list (%d models)", len(cached))
+            return cached
+        return None
+
+    def _fetch_shortlist(self, api_key: str, *, timeout: float, persist: bool) -> list[str] | None:
+        now = time.time()
         cache_key = _cache_key(api_key)
         cached_entry = _CACHE.get(cache_key)
         if cached_entry and (now - cached_entry["ts"]) < _CACHE_TTL:
@@ -604,17 +623,13 @@ class BonzaiProfile(ProviderProfile):
                 shortlist = _build_smart_shortlist(raw_models)
                 metadata = _catalog_metadata(items)
                 _CACHE[cache_key] = {"models": shortlist, "ts": now, "items": metadata}
-                _store_offline_models(shortlist, api_key=api_key, metadata=metadata)
+                if persist:
+                    _store_offline_models(shortlist, api_key=api_key, metadata=metadata)
                 logger.info("Bonzai: smart shortlist built with %d models", len(shortlist))
                 return list(shortlist)
 
         except Exception as exc:
             logger.warning("Bonzai live model fetch failed: %s", exc)
-
-        cached = _load_offline_models(api_key=api_key)
-        if cached:
-            logger.info("Bonzai: using last-known-good model list (%d models)", len(cached))
-            return cached
         return None
 
 

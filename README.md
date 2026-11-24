@@ -2,7 +2,7 @@
 
 This repository includes the Bonzai provider, installer, Key Manager backend and Hermes Desktop companion extension. Hermes Desktop core model-picker changes are maintained separately in the Hermes repository.
 
-Current versions: **provider 2.11.1**, **Key Manager 2.1.1**.
+Current versions: **provider 2.11.2**, **Key Manager 2.1.2**.
 
 Works on **macOS, Linux and Windows**.
 
@@ -65,6 +65,8 @@ The plugin automatically installs the **Bonzai Key Manager** desktop extension:
 The panel offers **Rename** and **Test** for existing client keys. Testing happens on the backend; the stored key is never sent back to the renderer. The panel uses owner-routed session information to detect inactive providers, but the current Hermes session API does not expose an authoritative credential ID. **Selected** is advisory, **Pending** is not confirmed active, and **Key unverified** is deliberate rather than a guessed billing identity.
 
 Picking a key switches **only the focused chat**, and key switching waits until the chat is idle. If Hermes unexpectedly defers a switch because a turn starts during the request, the panel retains an unverified Pending selection across plugin reload; select a key again once idle to resolve it. If Hermes rejects the switch, the chat keeps its current key and the menu shows the error. A client key selected in a chat cannot be removed until you select another key there.
+
+**Model picker with client keys.** Every client key you have switched to appears as its own picker group, **Bonzai · <label>**, with the same curated list as the **Bonzai** group. In a client chat, pick models from that client's group: the **Bonzai** group always uses the default iO key, so picking from it moves the chat back to iO billing. Hermes cannot yet tie a key to a chat without a separate group (NousResearch/hermes-agent#118285).
 
 Client aliases are not a strict credential pin. A configured Hermes fallback chain can switch to another provider after an error; the plugin does not disable that core behavior. Keep fallback disabled for work that requires strict account separation, or use a separately configured client profile. A displayed alias/model selection is not an invoice-level proof of which account the provider billed.
 
@@ -138,7 +140,7 @@ If you or your colleagues already have an older version of the Bonzai plugin ins
 2. Download and extract a fresh ZIP from the link above, or run `git pull --ff-only` in your existing checkout.
 3. Run the macOS `.command` or Windows `.cmd` launcher. Choose **Install / Update Bonzai**, then **Keep as default iO key** when prompted for an existing key. Existing client keys and model selections are preserved.
 4. Quit Hermes Desktop completely and reopen it.
-5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.1) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
+5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.2) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
 6. Open **Bonzai: Select client key** from the command palette. Test key switching in a short chat: default → client → default. The selected model should stay unchanged. **Selected** identifies your recorded choice, not verified billing; a chat without an explicit choice can still show **Key unverified**.
 
 Do not paste API keys into a chat or send screenshots containing unmasked keys. The installer does not replace an existing model default with Luna 6.0; that default applies only to a fresh setup.

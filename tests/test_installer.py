@@ -32,7 +32,7 @@ def test_provider_manifest_declares_v2_metadata():
     assert "api_version: 1" in manifest
     assert "license: MIT" in manifest
     assert "homepage: https://github.com/maavangent/bonzai-hermes-plugin" in manifest
-    assert yaml.safe_load(MANIFEST.read_text())["version"] == "2.11.1"
+    assert yaml.safe_load(MANIFEST.read_text())["version"] == "2.11.2"
 
 
 def load_installer(home: Path):

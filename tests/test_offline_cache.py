@@ -364,3 +364,29 @@ def test_tls_context_is_built_once_and_keeps_verification(plugin, monkeypatch):
         plugin.bonzai.fetch_models(api_key=key)
     assert len(contexts) == 2 and contexts[0] is contexts[1]
     assert contexts[0].verify_mode == ssl.CERT_REQUIRED and contexts[0].check_hostname
+
+
+def test_client_shortlist_uses_its_key_and_never_overwrites_the_default_cache(plugin, monkeypatch, tmp_path):
+    plugin._store_offline_models(["default-model"], api_key="default-key")
+    sent = []
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self, _size=-1): return b'{"data": [{"id": "claude-opus-5"}, {"id": "gpt-6-luna"}]}'
+
+    def opener(request, *, timeout, ssl_context):
+        sent.append(request.get_header("Authorization"))
+        return Response()
+
+    monkeypatch.setattr(plugin, "_open_catalog", opener)
+    assert plugin.bonzai.client_shortlist("client-key") == plugin._build_smart_shortlist(["claude-opus-5", "gpt-6-luna"])
+    assert sent == ["Bearer client-key"]
+    assert plugin._load_offline_models(api_key="default-key") == ["default-model"]
+
+
+def test_client_shortlist_returns_none_offline_without_borrowing_another_cache(plugin, monkeypatch):
+    plugin._store_offline_models(["default-model"], api_key="default-key")
+    monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    assert plugin.bonzai.client_shortlist("client-key") is None
+    assert plugin.bonzai.client_shortlist("") is None

@@ -130,11 +130,120 @@ def test_prepare_route_preserves_model_and_legacy_alias(api):
     assert response.status_code == 200
     assert response.json() == {"payload": {"model": "gpt-6.1-sol", "provider": "custom:bonzai-key-landal"}}
     assert _config(home)["model_aliases"] == aliases
+    # No provider plugin in this isolated home: the endpoint stays discoverable.
     assert _config(home)["providers"]["bonzai-key-landal"] == {
-        "name": "Bonzai key · landal", "api": BONZAI_URL,
+        "name": "Bonzai · Landal", "api": BONZAI_URL,
         "transport": "chat_completions", "key_env": "BONZAI_LANDAL_API_KEY",
     }
     assert "landal-super-secret" not in response.text
+
+
+def test_client_group_pins_the_curated_shortlist(api, monkeypatch):
+    module, client, home = api
+    seen = []
+    monkeypatch.setattr(module, "_client_models", lambda key: seen.append(key) or ["gpt-6-luna", "claude-opus-5"])
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
+    assert client.post("/credentials/landal/route", json={"model": "claude-opus-5"}).status_code == 200
+    endpoint = _config(home)["providers"]["bonzai-key-landal"]
+    assert endpoint["models"] == ["gpt-6-luna", "claude-opus-5"]
+    assert endpoint["discover_models"] is False
+    assert seen == ["landal-super-secret"]  # the client's own key, not the default
+
+
+def test_client_group_keeps_the_current_model_selectable(api, monkeypatch):
+    module, client, home = api
+    monkeypatch.setattr(module, "_client_models", lambda _key: ["gpt-6-luna"])
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
+    client.post("/credentials/landal/route", json={"model": "glm-5"})
+    assert _config(home)["providers"]["bonzai-key-landal"]["models"] == ["glm-5", "gpt-6-luna"]
+
+
+def test_unchanged_route_does_not_rewrite_config(api, monkeypatch):
+    module, client, home = api
+    monkeypatch.setattr(module, "_client_models", lambda _key: ["gpt-6-luna"])
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
+    client.post("/credentials/landal/route", json={"model": "gpt-6-luna"})
+    writes = []
+    monkeypatch.setattr(module, "save_config", lambda cfg: writes.append(cfg))
+    assert client.post("/credentials/landal/route", json={"model": "gpt-6-luna"}).status_code == 200
+    assert writes == []
+
+
+def test_route_upgrades_an_endpoint_written_by_2_11_0(api, monkeypatch):
+    module, client, home = api
+    monkeypatch.setattr(module, "_client_models", lambda _key: ["gpt-6-luna"])
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
+    cfg = _config(home)
+    cfg["providers"] = {"bonzai-key-landal": {"name": "Bonzai key · landal", "api": BONZAI_URL,
+                                              "transport": "chat_completions", "key_env": "BONZAI_LANDAL_API_KEY"}}
+    (home / "config.yaml").write_text(yaml.safe_dump(cfg))
+    assert client.post("/credentials/landal/route", json={"model": "gpt-6-luna"}).status_code == 200
+    endpoint = _config(home)["providers"]["bonzai-key-landal"]
+    assert endpoint["name"] == "Bonzai · Landal" and endpoint["models"] == ["gpt-6-luna"]
+
+
+def test_rename_updates_the_picker_group_name(api, monkeypatch):
+    module, client, home = api
+    monkeypatch.setattr(module, "_client_models", lambda _key: None)
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
+    client.post("/credentials/landal/route", json={"model": "gpt-6-luna"})
+    assert client.patch("/credentials/landal", json={"label": "Landal NL"}).status_code == 200
+    assert _config(home)["providers"]["bonzai-key-landal"]["name"] == "Bonzai · Landal NL"
+
+
+def test_client_models_uses_the_registered_bonzai_profile(api, monkeypatch):
+    module, _client, _home = api
+    calls = []
+
+    class Profile:
+        def client_shortlist(self, key):
+            calls.append(key)
+            return ["gpt-6-luna"]
+
+    providers = __import__("types").ModuleType("providers")
+    providers.get_provider_profile = lambda name: Profile() if name == "bonzai" else None
+    monkeypatch.setitem(sys.modules, "providers", providers)
+    assert module._client_models("client-key") == ["gpt-6-luna"]
+    providers.get_provider_profile = lambda name: (_ for _ in ()).throw(RuntimeError("no registry"))
+    assert module._client_models("client-key") is None
+    assert calls == ["client-key"]
+
+
+def test_pinned_client_group_renders_the_shortlist_in_the_real_picker(api, monkeypatch):
+    """Hermes' own picker builder must show the pinned list and never probe the full catalog."""
+    module, client, home = api
+    monkeypatch.setattr(module, "_client_models", lambda _key: ["gpt-6-luna", "claude-opus-5"])
+    client.post("/credentials", json={"label": "Landal", "api_key": "synthetic-landal-key"})
+    client.post("/credentials/landal/route", json={"model": "gpt-6-luna"})
+    import subprocess
+    python = HERMES_SOURCE / ".venv/bin/python"
+    if not python.exists():
+        pytest.skip("Actual Hermes interpreter unavailable")
+    script = '''
+import json, os
+from pathlib import Path
+import yaml
+from hermes_cli import model_switch_providers as msp
+probes = []
+def fake_probe(api_key, api_url, *args, **kwargs):
+    probes.append(api_url)
+    return ["raw-catalog-model"]
+msp._fetch_picker_live_models = fake_probe
+cfg = yaml.safe_load((Path(os.environ["HERMES_HOME"]) / "config.yaml").read_text())
+from hermes_cli.config import get_compatible_custom_providers
+rows = msp.list_authenticated_providers(
+    current_provider="bonzai", user_providers=cfg["providers"],
+    custom_providers=get_compatible_custom_providers(cfg), probe_custom_providers=True, for_picker=True)
+row = next(r for r in rows if r["slug"] == "bonzai-key-landal")
+print(json.dumps({"name": row["name"], "models": row["models"], "probes": probes}))
+'''
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "HERMES_HOME": str(home),
+           "PYTHONPATH": str(HERMES_SOURCE), "BONZAI_LANDAL_API_KEY": "synthetic-landal-key"}
+    run = subprocess.run([str(python), "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-2000:]
+    row = json.loads(run.stdout.strip().splitlines()[-1])
+    # A probe would replace the pinned list with the raw catalog (measured on 0.23.3).
+    assert row == {"name": "Bonzai · Landal", "models": ["gpt-6-luna", "claude-opus-5"], "probes": []}
 
 
 @pytest.mark.parametrize("slug", ["io", "landal"])

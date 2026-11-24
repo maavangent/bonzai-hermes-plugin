@@ -365,6 +365,48 @@ class RenameCredentialRequest(_NonBlankModel):
 _TLS_CONTEXT = None
 
 
+def _endpoint_key(slug: str) -> str:
+    return f"bonzai-key-{slug}"
+
+
+def _is_own_endpoint(entry, env_var: str) -> bool:
+    """A ``providers:`` row this plugin wrote for one client key.
+
+    Matched on the routing fields only, so the display name and the model
+    list can change between releases without orphaning older rows.
+    """
+    return (isinstance(entry, dict) and entry.get("api") == BONZAI_BASE_URL
+            and entry.get("transport") == "chat_completions"
+            and str(entry.get("key_env") or "").strip() == env_var)
+
+
+def _client_models(api_key: str) -> list[str] | None:
+    """The provider plugin's curated shortlist for this key, or None.
+
+    Without it Hermes lists the raw catalog for every client group. Any
+    failure keeps the endpoint discoverable instead of blocking the switch.
+    """
+    try:
+        from providers import get_provider_profile
+        profile = get_provider_profile(PROVIDER)
+        shortlist = getattr(profile, "client_shortlist", None)
+        models = shortlist(api_key) if callable(shortlist) else None
+    except Exception:
+        return None
+    return list(models) if isinstance(models, list) and models else None
+
+
+def _endpoint_entry(slug: str, label: str, env_var: str, models: list[str] | None, model: str) -> dict:
+    entry: dict = {"name": f"Bonzai · {label}", "api": BONZAI_BASE_URL,
+                   "transport": "chat_completions", "key_env": env_var}
+    if models:
+        # Pin the picker group to the same curated list as the Bonzai group;
+        # keep the chat's current model selectable even if the list omits it.
+        entry["models"] = models if model in models else [model, *models]
+        entry["discover_models"] = False
+    return entry
+
+
 def _tls_context():
     """One verifying TLS context per process; CA loading costs ~12-100 ms."""
     global _TLS_CONTEXT
@@ -501,18 +543,20 @@ def prepare_credential_route(slug: str, request: PrepareRouteRequest) -> dict:
         return {"payload": {"model": model, "provider": PROVIDER}}
     entry = _client_alias(cfg, slug)
     env_var = str(entry["key_env"]).strip()
-    if not _read_env_file().get(env_var, "").strip():
+    api_key = _read_env_file().get(env_var, "").strip()
+    if not api_key:
         raise HTTPException(status_code=409, detail="This client key has no stored value")
-    provider_key = f"bonzai-key-{slug}"
-    provider = {"name": f"Bonzai key · {slug}", "api": BONZAI_BASE_URL,
-                "transport": "chat_completions", "key_env": env_var}
+    provider_key = _endpoint_key(slug)
+    label = str(entry.get("label") or slug)
     providers = cfg.setdefault("providers", {})
-    if not isinstance(providers, dict) or (provider_key in providers and providers[provider_key] != provider):
+    if not isinstance(providers, dict) or (provider_key in providers and not _is_own_endpoint(providers[provider_key], env_var)):
         raise HTTPException(status_code=409, detail="The client endpoint name is already configured differently")
-    providers[provider_key] = provider
-    save_config(cfg)
-    if load_config().get("providers", {}).get(provider_key) != provider:
-        raise HTTPException(status_code=409, detail="This Hermes installation does not allow saving client endpoints")
+    provider = _endpoint_entry(slug, label, env_var, _client_models(api_key), model)
+    if providers.get(provider_key) != provider:
+        providers[provider_key] = provider
+        save_config(cfg)
+        if load_config().get("providers", {}).get(provider_key) != provider:
+            raise HTTPException(status_code=409, detail="This Hermes installation does not allow saving client endpoints")
     return {"payload": {"model": model, "provider": f"custom:{provider_key}"}}
 
 
@@ -526,6 +570,10 @@ def rename_credential(slug: str, request: RenameCredentialRequest) -> dict:
     cfg = load_config()
     entry = _client_alias(cfg, slug)
     entry["label"] = request.label
+    providers = cfg.get("providers")
+    endpoint = providers.get(_endpoint_key(slug)) if isinstance(providers, dict) else None
+    if isinstance(endpoint, dict) and _is_own_endpoint(endpoint, str(entry.get("key_env") or "").strip()):
+        endpoint["name"] = f"Bonzai · {request.label}"
     _save_alias_config(cfg)
     return {"credential": _public_client(slug, entry, _read_env_file())}
 
@@ -542,10 +590,8 @@ def remove_credential(slug: str) -> Response:
         raise HTTPException(status_code=409, detail="Select another key in every bound chat before removing this key")
     del _aliases(cfg)[slug]
     providers = cfg.get("providers", {})
-    provider_key = f"bonzai-key-{slug}"
-    expected = {"name": f"Bonzai key · {slug}", "api": BONZAI_BASE_URL,
-                "transport": "chat_completions", "key_env": env_var}
-    if isinstance(providers, dict) and providers.get(provider_key) == expected:
+    provider_key = _endpoint_key(slug)
+    if isinstance(providers, dict) and _is_own_endpoint(providers.get(provider_key), env_var):
         del providers[provider_key]
     _save_alias_config(cfg)
     if load_config().get("providers", {}) != cfg.get("providers", {}):

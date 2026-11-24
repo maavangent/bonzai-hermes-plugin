@@ -1,6 +1,6 @@
 name: bonzai-key-manager
 kind: backend
-version: 2.1.1
+version: 2.1.2
 python_dependencies:
   - filelock>=3.0
 description: Manage per-chat Bonzai client keys without pool rotation

@@ -1,5 +1,9 @@
 # Changelog
 
+## Provider 2.11.2 / Key Manager 2.1.2 (2026-11-24)
+
+- Client-key picker groups show the same curated model list as the Bonzai group instead of the full raw catalog, under the key's own label (`Bonzai · <label>`). The list is a snapshot taken with that client's key at each key switch; renaming a key renames its group. Endpoints written by 2.11.0 are upgraded on the next switch. Each client key still appears as its own group until Hermes supports a per-chat credential (see NousResearch/hermes-agent#118285).
+
 ## Provider 2.11.1 / Key Manager 2.1.1 (2026-11-20)
 
 - Model picker now leads with the newest three GPT, Claude and Gemini release cohorts from Bonzai's live chat catalog. GPT tracks and Gemini 4 codenames are grouped as variants; Bonzai aliases remain first, and other chat IDs remain selectable after the core vendors.
