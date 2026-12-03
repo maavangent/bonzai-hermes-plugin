@@ -2,7 +2,7 @@
 
 This repository includes the Bonzai provider, installer, Key Manager backend and Hermes Desktop companion extension. Hermes Desktop core model-picker changes are maintained separately in the Hermes repository.
 
-Current versions: **provider 2.11.3**, **Key Manager 2.1.3**.
+Current versions: **provider 2.11.4**, **Key Manager 2.1.4**.
 
 Works on **macOS, Linux and Windows**.
 
@@ -140,7 +140,7 @@ If you or your colleagues already have an older version of the Bonzai plugin ins
 2. Download and extract a fresh ZIP from the link above, or run `git pull --ff-only` in your existing checkout.
 3. Run the macOS `.command` or Windows `.cmd` launcher. Choose **Install / Update Bonzai**, then **Keep as default iO key** when prompted for an existing key. Existing client keys and model selections are preserved.
 4. Quit Hermes Desktop completely and reopen it.
-5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.3) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
+5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.4) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
 6. Open **Bonzai: Select client key** from the command palette. Test key switching in a short chat: default → client → default. The selected model should stay unchanged. **Selected** identifies your recorded choice, not verified billing; a chat without an explicit choice can still show **Key unverified**.
 
 Do not paste API keys into a chat or send screenshots containing unmasked keys. The installer does not replace an existing model default with Luna 6.0; that default applies only to a fresh setup.
@@ -175,7 +175,7 @@ Then restart Hermes Desktop, or run `hermes gateway restart`. The installer does
 6. Sets up the default `io` model alias in `config.yaml`.
 7. Clears the model cache so newly added models appear immediately.
 
-Run it with Hermes' own Python (the launchers detect `.venv` and legacy `venv`) so `config.yaml` edits keep your comments and formatting. If standalone PyYAML is missing, the installer now uses Hermes' bundled YAML parser when available. Invalid configuration or a missing YAML parser stops installation before existing plugin files are replaced. Keys in `.env` are written atomically with owner-only permissions and prompted without terminal echo. Moving an existing default key to a client requires a different replacement default key; cancelling leaves the original setup unchanged.
+Run it with Hermes' own Python (the launchers detect `.venv` and legacy `venv`) so `config.yaml` edits keep your comments and formatting. If standalone PyYAML is missing, the installer now loads Hermes' bundled YAML parser directly from the shared Hermes source tree when available. Invalid configuration or a missing YAML parser stops installation before existing plugin files are replaced. Keys in `.env` are written atomically with owner-only permissions and prompted without terminal echo. Moving an existing default key to a client requires a different replacement default key; cancelling leaves the original setup unchanged.
 
 It honors the `HERMES_HOME` environment variable and falls back to `~/.hermes`.
 

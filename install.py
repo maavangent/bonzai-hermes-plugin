@@ -103,6 +103,7 @@ def _find_hermes_python() -> Path | None:
     """Locate the Python executable inside Hermes's own virtualenv."""
     roots = [
         HERMES_ROOT / "hermes-agent", HERMES_ROOT,
+        Path.home() / ".hermes" / "hermes-agent",
         Path.home() / ".local" / "share" / "hermes-agent",
         Path.home() / "AppData" / "Local" / "hermes-agent",
     ]
@@ -119,11 +120,8 @@ def _find_hermes_python() -> Path | None:
 
 
 def _load_hermes_yaml():
-    """Load Hermes' YAML wrapper only when running in Hermes' own venv."""
-    source_root = Path(sys.prefix).resolve().parent
-    if not (source_root / "hermes_cli" / "config.py").is_file():
-        return None
-    source = source_root / "hermes_yaml.py"
+    """Load Hermes' YAML wrapper from the source tree used by its runtime."""
+    source = PROVIDERS_FILE.parent.parent / "hermes_yaml.py"
     if not source.is_file():
         return None
     try:
@@ -147,9 +145,7 @@ except ImportError:
         except Exception:
             pass
     yaml = _load_hermes_yaml()
-    # No YAML parser anywhere: file installation still works, but config.yaml is
-    # never parsed or rewritten. A hand-rolled parser would flatten nested
-    # sections and write the damage back.
+    # Without either parser, config.yaml is never parsed or rewritten.
 
 
 # ---------------------------------------------------------------------------

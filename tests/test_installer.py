@@ -32,7 +32,7 @@ def test_provider_manifest_declares_v2_metadata():
     assert "api_version: 1" in manifest
     assert "license: MIT" in manifest
     assert "homepage: https://github.com/maavangent/bonzai-hermes-plugin" in manifest
-    assert yaml.safe_load(MANIFEST.read_text())["version"] == "2.11.3"
+    assert yaml.safe_load(MANIFEST.read_text())["version"] == "2.11.4"
 
 
 def load_installer(home: Path):
@@ -87,37 +87,56 @@ def test_install_preflights_missing_yaml_before_replacing_files(env, monkeypatch
     assert marker.read_text() == "keep me"
 
 
-def test_installer_uses_hermes_yaml_when_pyyaml_is_unavailable(tmp_path, monkeypatch):
-    import builtins
-
-    hermes_home = tmp_path / ".hermes"
-    source = hermes_home / "hermes-agent"
+def test_installer_uses_importable_hermes_yaml_when_pyyaml_is_unavailable(tmp_path):
+    hermes_root = tmp_path / ".hermes"
+    hermes_home = hermes_root / "profiles" / "work"
+    source = hermes_root / "hermes-agent"
     source.mkdir(parents=True)
     (source / "hermes_cli").mkdir()
-    (source / "hermes_cli" / "config.py").write_text("# installed Hermes runtime marker\n")
-    hermes_venv = source / ".venv"
-    hermes_venv.mkdir()
+    (source / "hermes_cli" / "config.py").write_text("# Hermes source marker\n")
+    (source / ".venv" / "bin").mkdir(parents=True)
+    runtime = source / ".venv" / "bin" / "python3"
+    runtime.symlink_to(sys.executable)
     (source / "hermes_yaml.py").write_text(
         "def safe_load(value): return {'parsed': value}\n"
         "def safe_dump(value, stream, sort_keys=False): stream.write(str(value))\n"
         "class YAMLError(Exception): pass\n"
     )
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setattr(sys, "prefix", str(hermes_venv))
-    original_import = builtins.__import__
+    script = (
+        "import builtins, importlib.util, sys\n"
+        "original_import = builtins.__import__\n"
+        "def no_pyyaml(name, *args, **kwargs):\n"
+        "    if name == 'yaml': raise ImportError('blocked for regression test')\n"
+        "    return original_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = no_pyyaml\n"
+        "spec = importlib.util.spec_from_file_location('installer', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)\n"
+        "assert module.yaml.safe_load('config') == {'parsed': 'config'}\n"
+    )
+    result = subprocess.run(
+        [str(runtime), "-c", script, str(INSTALLER)],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "HERMES_HOME": str(hermes_home),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
-    def without_pyyaml(name, *args, **kwargs):
-        if name == "yaml":
-            raise ImportError("synthetic PyYAML absence")
-        return original_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", without_pyyaml)
-    spec = importlib.util.spec_from_file_location("bonzai_installer_no_pyyaml", INSTALLER)
-    assert spec and spec.loader
-    installer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(installer)
+def test_finds_hermes_runtime_when_installing_from_profile_home(tmp_path):
+    hermes_root = tmp_path / ".hermes"
+    profile_home = hermes_root / "profiles" / "work"
+    runtime = hermes_root / "hermes-agent" / ".venv" / "bin" / "python3"
+    runtime.parent.mkdir(parents=True)
+    runtime.touch()
+    (hermes_root / "hermes-agent" / "hermes_cli").mkdir()
+    (hermes_root / "hermes-agent" / "hermes_cli" / "config.py").touch()
+    installer = load_installer(profile_home)
 
-    assert installer.yaml.safe_load("config") == {"parsed": "config"}
+    assert installer._find_hermes_python() == runtime
 
 
 def test_named_profile_resolves_shared_hermes_source_root(tmp_path):

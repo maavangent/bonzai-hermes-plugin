@@ -1,9 +1,12 @@
 # Changelog
 
+## Provider 2.11.4 / Key Manager 2.1.4 (2026-12-03)
+
+- Installer locates Hermes' bundled YAML parser from the discovered Hermes source tree, rather than assuming the current Python's `sys.prefix` points there. It also finds the shared runtime when `HERMES_HOME` is profile-scoped.
+
 ## Provider 2.11.3 / Key Manager 2.1.3 (2026-12-03)
 
-- Installer falls back to Hermes' bundled YAML parser when run with a Python that lacks PyYAML, avoiding a setup failure when Hermes' runtime is installed but PyYAML is not importable as `yaml`.
-- The missing-parser message points to Hermes' current `.venv` path and still notes the legacy `venv` option.
+- Initial installer fallback for missing standalone PyYAML; it did not locate Hermes' YAML module for every system-Python/profile-scoped install.
 
 ## Provider 2.11.2 / Key Manager 2.1.2 (2026-11-24)
 

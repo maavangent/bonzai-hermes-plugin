@@ -3,6 +3,6 @@
   "label": "Bonzai Key Manager",
   "description": "Manage per-chat Bonzai client keys",
   "icon": "KeyRound",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "api": "plugin_api.py"
 }
