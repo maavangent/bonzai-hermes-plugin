@@ -118,6 +118,25 @@ def _find_hermes_python() -> Path | None:
     return None
 
 
+def _load_hermes_yaml():
+    """Load Hermes' YAML wrapper only when running in Hermes' own venv."""
+    source_root = Path(sys.prefix).resolve().parent
+    if not (source_root / "hermes_cli" / "config.py").is_file():
+        return None
+    source = source_root / "hermes_yaml.py"
+    if not source.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("_bonzai_hermes_yaml", source)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
 try:
     import yaml
 except ImportError:
@@ -127,10 +146,10 @@ except ImportError:
             os.execv(str(_hermes_py), [str(_hermes_py)] + sys.argv)
         except Exception:
             pass
-    # No PyYAML anywhere: file installation still works, but config.yaml is
+    yaml = _load_hermes_yaml()
+    # No YAML parser anywhere: file installation still works, but config.yaml is
     # never parsed or rewritten. A hand-rolled parser would flatten nested
     # sections and write the damage back.
-    yaml = None  # type: ignore[assignment]
 
 
 # ---------------------------------------------------------------------------
@@ -283,9 +302,10 @@ def clear_cache() -> None:
 def _require_yaml() -> None:
     if yaml is None:
         raise RuntimeError(
-            "PyYAML is not available, so config.yaml was left untouched. "
-            "Run this installer with Hermes' Python "
-            "(~/.hermes/hermes-agent/venv/bin/python install.py)."
+            "PyYAML is not available and Hermes' YAML parser could not be loaded, "
+            "so config.yaml was left untouched. "
+            "Run the Install-Bonzai-Model-Provider launcher, or use Hermes' Python "
+            "(for example: ~/.hermes/hermes-agent/.venv/bin/python3 install.py)."
         )
 
 

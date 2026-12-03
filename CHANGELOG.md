@@ -1,5 +1,10 @@
 # Changelog
 
+## Provider 2.11.3 / Key Manager 2.1.3 (2026-12-03)
+
+- Installer falls back to Hermes' bundled YAML parser when run with a Python that lacks PyYAML, avoiding a setup failure when Hermes' runtime is installed but PyYAML is not importable as `yaml`.
+- The missing-parser message points to Hermes' current `.venv` path and still notes the legacy `venv` option.
+
 ## Provider 2.11.2 / Key Manager 2.1.2 (2026-11-24)
 
 - Client-key picker groups show the same curated model list as the Bonzai group instead of the full raw catalog, under the key's own label (`Bonzai · <label>`). The list is a snapshot taken with that client's key at each key switch; renaming a key renames its group. Endpoints written by 2.11.0 are upgraded on the next switch. Each client key still appears as its own group until Hermes supports a per-chat credential (see NousResearch/hermes-agent#118285).
