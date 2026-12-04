@@ -1,111 +1,87 @@
-# Bonzai Hermes Plugin
+# Bonzai for Hermes
 
-This repository includes the Bonzai provider, installer, Key Manager backend and Hermes Desktop companion extension. Hermes Desktop core model-picker changes are maintained separately in the Hermes repository.
+Use iO's [Bonzai](https://bonzai.iodigital.com/) models in Hermes, and bill each chat to the right key: your personal iO key or a client's.
 
-Current versions: **provider 2.11.4**, **Key Manager 2.1.4**.
-
-Works on **macOS, Linux and Windows**.
-
----
-
-## Prerequisites
-
-Before installing the Bonzai plugin, make sure you have:
-1. **[Hermes Desktop App](https://hermes-agent.nousresearch.com/)** installed on your computer.
-2. A **Bonzai API Key** from [bonzai.iodigital.com](https://bonzai.iodigital.com/).
-
-**Hermes update compatibility**
-
-Hermes 0.22.0 and newer uses native registered-provider resolution. Older versions use the compatibility overlay.
+| | |
+|---|---|
+| **Versions** | Provider 2.12.0 · Key Manager 3.0.0 |
+| **Requires** | Hermes ≥ 0.23.3 on macOS, Linux or Windows |
+| **Contains** | Bonzai model provider, installer, Key Manager (backend + Desktop UI) |
 
 ---
 
-## Installation
+## Install in 2 minutes
 
-Choose the method that works best for you:
+You need Hermes Desktop ([download](https://hermes-agent.nousresearch.com/)) and a Bonzai API key from [bonzai.iodigital.com](https://bonzai.iodigital.com/).
 
-### Method 1: One-Line Terminal Command (Recommended)
+**No Git (easiest)**
 
-Copy and paste this single command into your terminal:
+1. [Download the ZIP](https://github.com/maavangent/bonzai-hermes-plugin/archive/refs/heads/main.zip) and unzip it.
+2. Double-click the launcher: `Install-Bonzai-Model-Provider.command` (macOS) or `Install-Bonzai-Model-Provider.cmd` (Windows).
+3. Choose **Install / Update Bonzai** and paste your key when asked.
+4. Quit and reopen Hermes Desktop.
 
-**macOS / Linux (Terminal):**
+**With Git**
+
 ```bash
+# macOS / Linux
 git clone https://github.com/maavangent/bonzai-hermes-plugin /tmp/bonzai-plugin && cd /tmp/bonzai-plugin && python3 install.py --interactive && rm -rf /tmp/bonzai-plugin
 ```
 
-**Windows (PowerShell):**
 ```powershell
+# Windows (PowerShell)
 git clone https://github.com/maavangent/bonzai-hermes-plugin $env:TEMP\bonzai-plugin; cd $env:TEMP\bonzai-plugin; python install.py --interactive; cd ~; Remove-Item -Recurse -Force $env:TEMP\bonzai-plugin
 ```
 
----
+A fresh setup starts on `gemini-3.7-flash`. If you already picked a model, it stays. Type `/model io` in a chat to switch to Bonzai.
 
-### Method 2: Direct Download / One-Click Launcher (No Git Required)
-
-1. **[Download the ZIP file](https://github.com/maavangent/bonzai-hermes-plugin/archive/refs/heads/main.zip)** and extract it to your Downloads folder.
-2. Open the extracted `bonzai-hermes-plugin-main` folder and run the launcher for your operating system:
-   - **macOS:** Double-click **`Install-Bonzai-Model-Provider.command`**
-   - **Windows:** Double-click **`Install-Bonzai-Model-Provider.cmd`**
-3. When prompted, paste your Bonzai API key (grab one at [bonzai.iodigital.com](https://bonzai.iodigital.com/)).
-4. Open **Hermes Desktop**. A fresh setup uses **Luna 6.0 (`gpt-6-luna`)**; an existing model selection is preserved. Use `/model io` to select Bonzai.
+> Never paste API keys into a chat, and blur keys in screenshots.
 
 ---
 
-## Managing Keys in Hermes Desktop UI (Bonzai Key Manager)
+## Pick a key per chat
 
-The plugin automatically installs the **Bonzai Key Manager** desktop extension:
+Next to the model picker sits the **Bonzai key** chip. Click it:
 
-1. **Status Bar (Bottom-Right):**  
-   Click the **Bonzai · …** chip in the bottom-right corner to see which key the focused chat uses, switch keys, or add a client key.
-2. **Right Sidebar Pane:**  
-   Open the **Bonzai Keys** panel on the right sidebar for the same controls in a pane.
-3. **Command Palette (`⌘K` / `Ctrl+K`):**  
-   `Bonzai: Select client key` opens the registered Bonzai settings page, with a dedicated-page fallback on older SDKs.
+- **The key this chat uses is on top**, with an accent stripe and an **In use** pill. It reads **In use · verified** once Hermes confirms the live credential.
+- **Click another row to switch.** Only the focused chat changes, and its model stays the same.
+- **⋮ menu per row** (or right-click): **Test key**, **Rename**, **Remove**. Your personal key can only be tested.
+- **+ Add client key** at the bottom of the list.
 
-The panel offers **Rename** and **Test** for existing client keys. Testing happens on the backend; the stored key is never sent back to the renderer. The panel uses owner-routed session information to detect inactive providers, but the current Hermes session API does not expose an authoritative credential ID. **Selected** is advisory, **Pending** is not confirmed active, and **Key unverified** is deliberate rather than a guessed billing identity.
+A notice only appears when something needs your attention:
 
-Picking a key switches **only the focused chat**, and key switching waits until the chat is idle. If Hermes unexpectedly defers a switch because a turn starts during the request, the panel retains an unverified Pending selection across plugin reload; select a key again once idle to resolve it. If Hermes rejects the switch, the chat keeps its current key and the menu shows the error. A client key selected in a chat cannot be removed until you select another key there.
+| Notice | What happened | What to do |
+|---|---|---|
+| *This chat now runs on iO (Personal), not Landal* | The chat moved off its client key, for example by picking a model from the plain **Bonzai** group | Click **Switch back** |
+| *Key mismatch* | The live credential is not the key you chose | Pick the key again, or start a new chat |
+| *Shared key* | This client key is identical to your personal key (or another client's), so usage lands there | Ask the client for their own key |
+| *Pending* | Hermes deferred the switch because the chat was busy | Pick the key again once the chat is idle |
 
-**Model picker with client keys.** Every client key you have switched to appears as its own picker group, **Bonzai · <label>**, with the same curated list as the **Bonzai** group. In a client chat, pick models from that client's group: the **Bonzai** group always uses the default iO key, so picking from it moves the chat back to iO billing. Hermes cannot yet tie a key to a chat without a separate group (NousResearch/hermes-agent#118285).
+You'll also find your keys here:
 
-Client aliases are not a strict credential pin. A configured Hermes fallback chain can switch to another provider after an error; the plugin does not disable that core behavior. Keep fallback disabled for work that requires strict account separation, or use a separately configured client profile. A displayed alias/model selection is not an invoice-level proof of which account the provider billed.
+- **Sidebar:** chats on a client key show the client name on their row, also after auto-compression.
+- **Settings → Plugins → Bonzai Keys**, or **Bonzai: Select client key** in `⌘K` / `Ctrl+K`.
 
-### How client keys are kept separate
+### Client keys in the model picker
 
-A client key is stored as its own `.env` secret plus a `model_aliases` entry, never in the Bonzai credential pool. Hermes rotates pool keys automatically after a rate limit or a rejected key, so a pooled client key could silently bill iO work to that client, or the reverse. Key Manager 2.0 moves client keys that older versions put in the pool into aliases the first time Hermes Desktop loads it; `python install.py --check` reports any that remain.
+Every client key you've used gets its own picker group, **Bonzai · Landal**, with the same models as **Bonzai**. In a client chat, pick models from that client's group. The plain **Bonzai** group always uses your personal key, so picking from it moves the chat back to iO billing (and shows the drift notice).
 
-The Key Manager resolves the focused chat's owning Desktop connection and Hermes profile before switching a key. It preserves the chat's current model, or uses the configured Hermes default when no current model is available. Client keys use a stable named `providers:` endpoint with a server-side `key_env`; legacy `model_aliases` stay unchanged for typed `/model` commands. The default key uses the Bonzai provider. The routed `session.model` adapter carries model and provider separately through the revision-fenced `session.mutate` operation. The switch is refused if the owner cannot be resolved or focus changes while the request is in progress. Session selections, including an explicit `io` selection, use the durable stored-session ID; the live switch uses the runtime session ID. Foreign-profile chats must be managed from their owning profile.
+Hermes can't yet bind a key to a chat without a separate group ([hermes-agent#118285](https://github.com/NousResearch/hermes-agent/issues/118285)).
 
 ---
 
-## Multiple API Keys & Client Billing (Model Aliases)
+## Add client keys
 
-Need to route Bonzai API costs to specific client accounts (e.g. Landal, Heineken)? You can set up named **client aliases** to switch seamlessly inside any chat session.
+Three ways, same result:
 
-### Option A: Via the Setup Wizard (Recommended)
+1. **In the app:** Bonzai key chip → **+ Add client key**. Use **Test key** in the ⋮ menu to check it with Bonzai.
+2. **Setup wizard:** `python install.py --add-alias`, or option 2 in the launcher.
+3. **By hand:** store the key, then add an alias to `~/.hermes/config.yaml`.
 
-Run `python install.py --add-alias` (or select Option 2 in `Install-Bonzai-Model-Provider.command` / `.cmd`):
-
-```text
-====================================================
-  🌿 Add a Client-Specific Bonzai Alias
-====================================================
-Client name (e.g. landal, heineken): landal
-Paste the Bonzai API Key for 'landal': sk-bonzai-landal-...
-Preferred model [gemini-3.7-flash]: gemini-3.7-flash
-
-✅ Client alias 'landal' added!
-```
-
-### Option B: Directly in Hermes Chat
-
-You can also configure client keys directly in your chat:
-
-1. Store the client's API key:
    ```text
-   /env set BONZAI_LANDAL_API_KEY=sk-bonzai-landal-...
+   /env set BONZAI_LANDAL_API_KEY=<key>
    ```
-2. Configure the alias in `~/.hermes/config.yaml`:
+
    ```yaml
    model_aliases:
      landal:
@@ -113,146 +89,134 @@ You can also configure client keys directly in your chat:
        provider: custom
        base_url: "https://api-v2.bonzai.iodigital.com"
        key_env: BONZAI_LANDAL_API_KEY
-       label: Landal          # optional, shown in the Key Manager
+       label: Landal   # optional, shown in the Key Manager
    ```
-3. Switch anytime in chat:
-   ```text
-   /model landal
-   /model io
-   ```
+
+   Switch with `/model landal`, and back with `/model io`.
 
 ---
 
-## Upgrading from a Previous Version
+## Update
 
-If you or your colleagues already have an older version of the Bonzai plugin installed:
+Run the installer again. It's safe on an existing install: keys, aliases and your model choice stay.
 
-- **Simply run the installer again.** The current installer is safe to run over an existing installation.
-- It replaces the plugin files, preserves existing API keys and configuration, and detects whether your Hermes version natively resolves model-provider plugins.
-- On current Hermes versions, it removes the old `HermesOverlay` workaround from Hermes-owned source. This is important because that source file can be replaced by a Hermes update.
-- On older Hermes versions, the installer keeps the compatibility fallback.
-- If an existing key is detected, the installer gives you the option to keep it, assign it to a client alias, or replace it.
-- Restart Hermes Desktop after updating.
+1. Update Hermes Desktop first (≥ 0.23.3).
+2. Get the new version: a fresh ZIP, or `git pull --ff-only` in your checkout.
+3. Run the launcher → **Install / Update Bonzai** → **Keep as default iO key**.
+4. Quit and reopen Hermes Desktop.
+5. Quick test in a short chat: switch personal → client → personal. The model shouldn't change.
 
-### Update checklist for colleagues
-
-1. Update Hermes Desktop first. This maintenance release was verified against Hermes 0.23.2; legacy installation compatibility does not guarantee every Desktop key-management API on older builds.
-2. Download and extract a fresh ZIP from the link above, or run `git pull --ff-only` in your existing checkout.
-3. Run the macOS `.command` or Windows `.cmd` launcher. Choose **Install / Update Bonzai**, then **Keep as default iO key** when prompted for an existing key. Existing client keys and model selections are preserved.
-4. Quit Hermes Desktop completely and reopen it.
-5. In **Capabilities → Plugins**, keep both entries enabled: `bonzai-key-manager` (**General / User**, backend v2.1.4) and `Bonzai Key Manager` (**Desktop / Disk**, UI). A previously disabled Desktop toggle remains off until you enable it manually; Auto-update On is a different setting.
-6. Open **Bonzai: Select client key** from the command palette. Test key switching in a short chat: default → client → default. The selected model should stay unchanged. **Selected** identifies your recorded choice, not verified billing; a chat without an explicit choice can still show **Key unverified**.
-
-Do not paste API keys into a chat or send screenshots containing unmasked keys. The installer does not replace an existing model default with Luna 6.0; that default applies only to a fresh setup.
-
-### Quick fix for colleagues
-
-**macOS / Linux**, for a fresh or broken installation:
+**Broken install?** One command for macOS / Linux:
 
 ```bash
 tmp_dir="$(mktemp -d)" && git clone --depth 1 https://github.com/maavangent/bonzai-hermes-plugin "$tmp_dir/bonzai-hermes-plugin" && cd "$tmp_dir/bonzai-hermes-plugin" && python3 install.py --interactive; status=$?; rm -rf "$tmp_dir"; exit $status
 ```
 
-For an existing local checkout:
+<details>
+<summary>What an update cleans up from older versions</summary>
 
-```bash
-git pull --ff-only && python3 install.py --interactive
-```
+- Client keys from 1.x that sit in Hermes' credential pool move to their own `.env` secret and alias. OAuth rows and other providers are left alone. A pool row holding your personal key is dropped instead of becoming a "client".
+- Old Desktop UI copies in profile folders, and a stray `desktop/` folder inside the backend package, are removed.
+- A pre-2.12 `HermesOverlay` patch in Hermes' `providers.py` is stripped.
 
-Then restart Hermes Desktop, or run `hermes gateway restart`. The installer does not repair a Bonzai-side HTTP 500 caused by invalid upstream Vertex credentials. That requires the Bonzai service team to fix the Vertex configuration.
-
----
-
-## What the Installer Does
-
-`install.py` handles the plumbing automatically:
-
-1. Copies the provider into `~/.hermes/plugins/model-providers/bonzai/` (auto-discovered by Hermes).
-2. Copies and enables the backend at `~/.hermes/plugins/bonzai-key-manager/`.
-3. Copies the Desktop companion to `~/.hermes/desktop-plugins/bonzai-key-manager/plugin.js`.
-4. On current Hermes versions, removes the legacy `HermesOverlay` patch from Hermes-owned source if an older install left it. Only Hermes versions without native provider-plugin resolution still get the overlay.
-5. Sets Bonzai and Luna 6.0 (`gpt-6-luna`) for a fresh model configuration, but preserves an existing provider/model selection. Use `/model io` to select Bonzai when another provider is active.
-6. Sets up the default `io` model alias in `config.yaml`.
-7. Clears the model cache so newly added models appear immediately.
-
-Run it with Hermes' own Python (the launchers detect `.venv` and legacy `venv`) so `config.yaml` edits keep your comments and formatting. If standalone PyYAML is missing, the installer now loads Hermes' bundled YAML parser directly from the shared Hermes source tree when available. Invalid configuration or a missing YAML parser stops installation before existing plugin files are replaced. Keys in `.env` are written atomically with owner-only permissions and prompted without terminal echo. Moving an existing default key to a client requires a different replacement default key; cancelling leaves the original setup unchanged.
-
-It honors the `HERMES_HOME` environment variable and falls back to `~/.hermes`.
+</details>
 
 ---
 
-## Health Check & Troubleshooting
+## Check, fix, remove
 
-Run a diagnostic check at any time:
-
-```bash
-python install.py --check
-```
-
-Reports whether the provider entrypoint/manifest, native-resolution source contract (or the legacy overlay on old Hermes versions), Key Manager backend, Desktop companion, and API key are configured. It also fails when client keys are still in the Bonzai credential pool, or when installed code/manifests differ from your checkout. This is an installation/configuration check, not a live API-key validation or proof of a working completion.
-
----
-
-## Uninstall
-
-To completely remove the Bonzai plugin, overlay, Desktop companion, and model cache:
-
-```bash
-python install.py --uninstall
-```
-
-Restart Hermes afterwards.
-
----
-
-## Which Models You See
-
-- **Picker ordering follows the live catalog.** Bonzai aliases lead in the requested order. The newest three release cohorts are shown first for GPT (tracks grouped within each generation), Claude (separately for Opus, Sonnet and Haiku), and Gemini (Gemini 4 codenames are variants in one cohort). Remaining valid chat IDs follow, so older versions and new vendor families stay selectable. Non-chat models, backend/region/date duplicates and duplicate Claude naming schemes are filtered; model IDs are never rewritten.
-
-The provider returns only real, selectable model IDs. Hermes has no provider-level non-selectable divider row, so the plugin doesn't add fake IDs. Search remains available with **CMD+SHIFT+M**.
-
-- **Alias order:** `bonzai-executor`, `bonzai-analyst`, `bonzai-explorer`, `bonzai-architect`, when present.
-- **GPT generations** are ordered newest first. The newest releases across Luna/Sol/Terra tracks are grouped together; actual Bonzai IDs stay unchanged.
-- Alias targets are not hardcoded; Bonzai can reroute them server-side.
-
-**Also filtered out:** non-chat endpoints, compliance-bypassing IDs, backend/region/date duplicates, duplicate Claude naming schemes, and alternate version-first Claude IDs. Older chat models, lightweight variants, O-series, GPT-4 and newly introduced model families remain available below the newest cohorts. The plugin doesn't rewrite catalog model IDs.
-
-Successful fetches and validated metadata snapshots are cached atomically in `$HERMES_HOME/bonzai_models_cache.json` for offline resilience, bound to the current profile and credential fingerprint. Refresh Models clears the in-process memo. An older unbound cache needs one successful online fetch after upgrading. Credential-specific catalog limits are not copied into Hermes' singleton provider metadata: the current request-sizing hook receives a model but no credential. Request caps therefore use declared provider-wide limits and measured static exceptions until a credential-aware SDK contract is available.
-
-On Hermes Desktop 0.2.7 and newer, the Key Manager can resolve the focused chat's owning connection/profile and route a live model switch through that owner. Stored key bindings stay in the active profile; to manage a chat from another profile, switch Hermes Desktop to that profile first. Older Desktop versions fail closed if owner routing is unavailable.
-
-`GET /sessions` exposes only sessions stored in the active profile. It does not enumerate other profiles through another gateway. The session key is read from `GET /config` for the active profile.
-
-The Key Manager backend avoids Hermes' profile-scoped numbered environment-key scan, which can raise `UnscopedSecretError` in multiplexed dashboard RPCs.
-
----
-
-## Repo map
-
-| File | Purpose |
+| Command | What it does |
 |---|---|
-| `bonzai/__init__.py` | Hermes provider and live model catalog |
-| `install.py` | Cross-platform install, upgrade, check, alias and uninstall commands |
-| `key-manager/dashboard/plugin_api.py` | Secret-safe Key Manager API |
-| `key-manager/desktop/plugin.js` | Hermes Desktop Key Manager extension and key switches |
-| `CHANGELOG.md` | Provider and Key Manager release history |
-| `docs/plans/2026-10-08-picker-and-session-key-analysis.md` | Picker and session-key implementation evidence and verification |
-| `tests/test_shortlist.py` | Ordering, release-cohort and filter regression tests |
+| `python install.py --check` | Health check: Hermes version, provider, Key Manager, Desktop UI, your key, client keys left in the credential pool, stale copies, outdated files |
+| `python install.py` | Install or repair |
+| `python install.py --uninstall` | Remove from the current profile. The Desktop UI stays while another profile still uses it |
+| `python install.py --interactive` | A menu with all of the above |
 
-## Verification
+Run these with Hermes' own Python (the launchers find it), so `config.yaml` keeps its comments and formatting.
 
-Run the complete test suite from the repository root with:
+**Known limit:** an HTTP 500 from Bonzai about Vertex credentials is a Bonzai-side configuration problem. The installer can't fix it; contact the Bonzai team.
+
+---
+
+## How it works
+
+<details>
+<summary><b>Why client keys never mix</b></summary>
+
+Each client key is its own `.env` secret, referenced by a `model_aliases` entry (for `/model <slug>`) and a named `providers:` endpoint (for per-chat switching in Desktop). Client keys never go into Hermes' credential pool: Hermes rotates pool keys after a rate limit or a rejected key, so a pooled client key could silently bill iO work to a client, or the reverse. `--check` warns if it finds any.
+
+One caveat: an alias is not a hard pin. If you configured a Hermes fallback chain, Hermes can switch provider after an error. Turn fallback off, or use a separate profile, for work that needs strict account separation.
+
+</details>
+
+<details>
+<summary><b>How the Key Manager knows which key a chat uses</b></summary>
+
+It reads the live route from Hermes' `session.info`: the `provider` (`bonzai` for your personal key, `custom:bonzai-key-<slug>` for a client) and, once the agent runs, a masked `credential_hint`. When that hint matches the stored key, the row shows **verified**. The saved choice per chat is only used to spot drift, never as proof.
+
+- **Compression:** auto-compression gives a chat a new segment ID. Bindings are stored on the conversation's lineage root through Hermes' public storage API, so the key follows the chat. Branches, subagent and tool chats keep their own key.
+- **Shared keys** are compared on the backend; the UI only receives the other key's name.
+- **Switching** waits until the chat is idle, and checks that the chat, profile and gateway didn't change mid-request. A chat from another profile is managed from that profile.
+- **Updates** arrive through Hermes events (`session.info`, `gateway.ready` and the plugin's own change event). A 5-minute safety refresh catches edits made with the CLI or installer: 24 calls an hour, down from 180.
+- **Secrets** stay on the backend. The UI only sees masked keys, and key tests run server-side without echoing the key.
+
+</details>
+
+<details>
+<summary><b>Which models you see</b></summary>
+
+The picker follows Bonzai's live catalog:
+
+1. Bonzai aliases first: `bonzai-executor`, `bonzai-analyst`, `bonzai-explorer`, `bonzai-architect`, when present. Bonzai decides where they point.
+2. The newest three release cohorts of GPT, Claude (Opus, Sonnet and Haiku separately) and Gemini.
+3. Every other chat model, so older versions and new families stay selectable.
+
+Non-chat endpoints, compliance-bypassing IDs, region and date duplicates, and duplicate Claude spellings are filtered out. Model IDs are never renamed. Search with `⌘⇧M` / `Ctrl+Shift+M`.
+
+The catalog is cached in `$HERMES_HOME/bonzai_models_cache.json` per profile and key, so the picker also works offline. After an upgrade, an older cache needs one online fetch.
+
+</details>
+
+<details>
+<summary><b>What the installer changes</b></summary>
+
+| Where | What |
+|---|---|
+| `~/.hermes/plugins/model-providers/bonzai/` | The provider (auto-discovered) |
+| `~/.hermes/plugins/bonzai-key-manager/` | Key Manager backend, enabled |
+| `~/.hermes/desktop-plugins/bonzai-key-manager/plugin.js` | Desktop UI, shared by all profiles, on by default |
+| `config.yaml` | The `io` alias; Bonzai + `gemini-3.7-flash` only on a fresh setup |
+| `.env` | Your key, written atomically with owner-only permissions |
+
+It respects `HERMES_HOME` (default `~/.hermes`). Invalid config stops the install before any file is replaced.
+
+</details>
+
+---
+
+## For developers
+
+| Path | What |
+|---|---|
+| `bonzai/__init__.py` | Provider and live model catalog |
+| `install.py` | Install, update, check, alias and uninstall |
+| `key-manager/dashboard/plugin_api.py` | Key Manager backend (secret-safe API) |
+| `key-manager/desktop/plugin.js` | Desktop UI |
+| `tests/` | Python and React/DOM tests |
+| `docs/plans/` | Design notes and verification evidence |
+| `CHANGELOG.md` | Release history |
+
+Run all tests, Python and JavaScript (needs Node.js ≥ 22.12):
 
 ```bash
 uv run --with-requirements requirements-test.txt --python 3.11 pytest -q
 ```
 
-The JavaScript companion checks run in the pytest suite and require Node.js. `uv run` creates an isolated environment for the test command. Install the same test dependencies in a virtual environment with `python -m pip install -r requirements-test.txt`.
-
-Stateful Desktop behavior tests require Node.js >=22.12 and React/ReactDOM/jsdom. Install the pinned test dependencies with `npm ci --prefix tests/js` (the harness can also reuse Hermes Desktop's installed dependencies). Set `HERMES_SDK_SOURCE` to your Hermes source checkout if it is not at `~/.hermes/hermes-agent`; the harness validates the SDK methods against that source. These are mocked-transport React/DOM tests, not a live Electron or Bonzai completion test.
+- The Desktop tests render the real plugin with React and jsdom against a mocked SDK. Install their dependencies with `npm ci --prefix tests/js`, or let the harness reuse Hermes Desktop's.
+- SDK names are checked against your Hermes source. Set `HERMES_SDK_SOURCE` if it isn't at `~/.hermes/hermes-agent`.
+- Every Tailwind class in the plugin is checked against Hermes Desktop's compiled CSS, because Tailwind doesn't scan plugin files.
+- These are not live Electron or Bonzai tests.
 
 ---
-
-## License
 
 MIT © iO Digital / Maarten van Gent

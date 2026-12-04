@@ -65,11 +65,10 @@ def test_list_returns_secret_free_default_key(api):
 
     payload = client.get("/credentials").json()
 
-    assert payload["migrated"] == 0
     assert payload["credentials"] == [{
         "id": "io",
         "slug": "io",
-        "label": "iO (Default)",
+        "label": "iO (Personal)",
         "kind": "default",
         "model": None,
         "masked": "env-su...cret",
@@ -92,7 +91,7 @@ def test_added_client_key_is_an_alias_and_never_a_pool_candidate(api):
     assert credential["label"] == "Landal NL"
     assert "landal-super-secret" not in response.text
     assert _config(home)["model_aliases"]["landal-nl"] == {
-        "model": "gpt-6-luna",
+        "model": "gemini-3.7-flash",
         "provider": "custom",
         "base_url": BONZAI_URL,
         "key_env": "BONZAI_LANDAL_NL_API_KEY",
@@ -457,7 +456,7 @@ def test_rename_changes_label_but_keeps_alias_and_secret(api):
     alias = _config(home)["model_aliases"]["landal"]
     assert alias["label"] == "Landal Parks"
     assert alias["key_env"] == "BONZAI_LANDAL_API_KEY"
-    assert client.get("/sessions/chat-1").json()["slug"] == "landal"
+    assert client.get("/sessions").json()["sessions"]["chat-1"] == "landal"
     assert client.patch("/credentials/landal", json={"label": "  "}).status_code == 422
 
 
@@ -471,7 +470,7 @@ def test_remove_refuses_a_key_bound_to_another_chat(api):
     assert "chat" in response.json()["detail"]
     assert "landal" in _config(home)["model_aliases"]
     assert "landal-super-secret" in _env(home)
-    assert client.get("/sessions/chat-1").json()["slug"] == "landal"
+    assert client.get("/sessions").json()["sessions"]["chat-1"] == "landal"
 
 
 def test_remove_unbound_key_deletes_alias_and_secret(api):
@@ -515,54 +514,6 @@ def test_default_key_and_foreign_aliases_are_protected(api):
     assert "local" in _config(home)["model_aliases"]
 
 
-def test_legacy_manual_pool_rows_are_migrated_out_of_the_pool(api):
-    _module, client, home = api
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [
-        {"id": "aaa111", "label": "BONZAI_API_KEY", "auth_type": "api_key", "priority": 0,
-         "source": "env:BONZAI_API_KEY"},
-        {"id": "bbb222", "label": "Landal", "auth_type": "api_key", "priority": 1,
-         "source": "manual", "access_token": "landal-super-secret"},
-        {"id": "ccc333", "label": "Default", "auth_type": "api_key", "priority": 2,
-         "source": "manual", "access_token": "odd-super-secret"},
-    ])
-
-    payload = client.get("/credentials").json()
-
-    assert payload["migrated"] == 2
-    assert [row["slug"] for row in payload["credentials"]] == ["io", "client-ccc333", "landal"]
-    assert [row["source"] for row in _pool_rows(home)] == ["env:BONZAI_API_KEY"]
-    assert "BONZAI_LANDAL_API_KEY=landal-super-secret" in _env(home)
-    assert "BONZAI_CLIENT_CCC333_API_KEY=odd-super-secret" in _env(home)
-    assert "super-secret" not in json.dumps(payload)
-    assert client.get("/credentials").json()["migrated"] == 0
-
-
-def test_migration_keeps_an_existing_alias_and_secret(api):
-    _module, client, home = api
-    (home / "config.yaml").write_text(yaml.safe_dump({
-        "model_aliases": {"landal": {
-            "model": "claude-sonnet-5", "provider": "custom",
-            "base_url": BONZAI_URL, "key_env": "BONZAI_LANDAL_API_KEY",
-        }},
-    }))
-    (home / ".env").write_text("BONZAI_LANDAL_API_KEY=edited-by-hand\n")
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [
-        {"id": "bbb222", "label": "Landal", "auth_type": "api_key", "priority": 0,
-         "source": "manual", "access_token": "stale-pool-copy"},
-    ])
-
-    client.get("/credentials")
-
-    alias = _config(home)["model_aliases"]["landal"]
-    assert alias["model"] == "claude-sonnet-5"
-    assert alias["label"] == "Landal"
-    assert "BONZAI_LANDAL_API_KEY=edited-by-hand" in _env(home)
-    assert "stale-pool-copy" not in _env(home)
-    assert _pool_rows(home) == []
-
-
 def test_test_key_uses_injected_checker_without_persisting(api, monkeypatch):
     module, client, home = api
     calls = []
@@ -597,20 +548,11 @@ def test_stored_keys_are_tested_server_side(api, monkeypatch):
     assert calls == ["landal-super-secret", "env-super-secret"]
 
 
-def test_activate_is_kept_for_older_desktop_companions(api):
-    _module, client, _home = api
-    client.post("/credentials", json={"label": "Landal", "api_key": "landal-super-secret"})
-
-    assert client.post("/credentials/landal/activate").json() == {"slug": "landal", "label": "Landal"}
-    assert client.post("/credentials/io/activate").json()["slug"] == "io"
-    assert client.post("/credentials/missing/activate").status_code == 404
-
-
 def test_session_key_assignments_can_be_read_and_set(api):
     _module, client, _home = api
     client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
 
-    assert client.get("/sessions/test-chat-1").json()["slug"] == "io"
+    assert client.get("/sessions").json()["sessions"] == {}
     assert client.post("/sessions/test-chat-1", json={"slug": "landal"}).json()["slug"] == "landal"
     assert client.get("/sessions").json()["sessions"] == {"test-chat-1": "landal"}
 
@@ -634,7 +576,7 @@ def test_session_key_assignments_reject_invalid_values(api):
     assert client.post("/sessions/../escape", json={"slug": "valid"}).status_code in (404, 405, 422)
     assert client.post("/sessions/valid", json={"slug": "../bad"}).status_code == 422
     assert client.post("/sessions/valid", json={"slug": "-bad-"}).status_code == 422
-    assert client.get("/sessions/bad%20id").status_code == 422
+    assert client.post("/sessions/bad%20id", json={"slug": "io"}).status_code == 422
 
 
 def test_corrupt_session_store_fails_closed(api):
@@ -642,9 +584,9 @@ def test_corrupt_session_store_fails_closed(api):
     client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
     (home / "bonzai_session_keys.json").write_text("{not json")
 
-    assert client.get("/sessions").json() == {"sessions": {}}
+    assert client.get("/sessions").json() == {"sessions": {}, "lineage": {}}
     assert client.post("/sessions/chat-1", json={"slug": "landal"}).status_code == 200
-    assert client.get("/sessions").json() == {"sessions": {"chat-1": "landal"}}
+    assert client.get("/sessions").json() == {"sessions": {"chat-1": "landal"}, "lineage": {}}
 
 
 def test_installer_and_key_manager_agree_on_alias_names(api):
@@ -708,19 +650,6 @@ def test_concurrent_adds_preserve_all_aliases(api):
     assert set(_config(home)["model_aliases"]) == {f"client-{index}" for index in range(8)}
 
 
-def test_migration_keeps_distinct_keys_with_identical_labels(api):
-    _module, client, home = api
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [
-        {"id": "first", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "first-secret"},
-        {"id": "second", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "second-secret"},
-    ])
-    assert client.get("/credentials").json()["migrated"] == 2
-    aliases = _config(home)["model_aliases"]
-    assert set(aliases) == {"landal", "landal-second"}
-    assert "first-secret" in _env(home) and "second-secret" in _env(home)
-
-
 def test_key_checker_does_not_forward_key_to_redirected_host(api, monkeypatch):
     module, _client, _home = api
     import urllib.request
@@ -762,54 +691,175 @@ def test_add_detects_a_silently_refused_config_write(api, monkeypatch):
     assert "candidate-secret" not in _env(home)
 
 
-def test_migration_does_not_remove_pool_rows_after_refused_config_write(api, monkeypatch):
-    module, client, home = api
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [
-        {"id": "first", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "first-secret"},
-    ])
-    monkeypatch.setattr(module, "save_config", lambda cfg: None)
-    assert client.get("/credentials").status_code == 409
-    assert len(_pool_rows(home)) == 1
-
-
-def test_migration_never_overwrites_a_foreign_suffixed_alias(api):
-    _module, client, home = api
-    foreign = {"model": "keep", "provider": "custom", "base_url": "http://localhost:1234"}
-    (home / "config.yaml").write_text(yaml.safe_dump({"model_aliases": {"landal": foreign, "landal-first": foreign}}))
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [{"id": "first", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "first-secret"}])
-    assert client.get("/credentials").status_code == 200
-    aliases = _config(home)["model_aliases"]
-    assert aliases["landal"] == foreign
-    assert aliases["landal-first"] == foreign
-    assert len(aliases) == 3
-
-
-def test_migration_retry_reuses_stable_aliases_after_pool_save_failure(api, monkeypatch):
-    module, _client, home = api
-    from hermes_cli.auth import write_credential_pool
-    write_credential_pool("bonzai", [
-        {"id": "first", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "first-secret"},
-        {"id": "second", "label": "Landal", "auth_type": "api_key", "source": "manual", "access_token": "second-secret"},
-    ])
-    original = module._save_auth_store
-    monkeypatch.setattr(module, "_save_auth_store", lambda store: (_ for _ in ()).throw(OSError("pool write failed")))
-    with pytest.raises(OSError, match="pool write failed"):
-        module.migrate_legacy_pool_entries()
-    aliases_before = _config(home)["model_aliases"]
-    monkeypatch.setattr(module, "_save_auth_store", original)
-    module.migrate_legacy_pool_entries()
-    assert _config(home)["model_aliases"] == aliases_before
-    assert len(aliases_before) == 2
-
-
-def test_listing_without_legacy_rows_skips_migration_locks(api, monkeypatch):
+def test_mutations_broadcast_plugin_events(api, monkeypatch):
     module, client, _home = api
-    calls = []
-    monkeypatch.setattr(module, "migrate_legacy_pool_entries", lambda: calls.append(1) or 0)
-    assert client.get("/credentials").json()["migrated"] == 0
-    assert calls == []
+    events = []
+    monkeypatch.setitem(sys.modules, "tui_gateway.server", object())
+    monkeypatch.setattr(module, "broadcast_plugin_event", lambda pid, ev, payload=None: events.append((pid, ev, payload)))
+
+    assert client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"}).status_code == 201
+    assert client.patch("/credentials/landal", json={"label": "Landal NL"}).status_code == 200
+    assert client.post("/sessions/chat-1", json={"slug": "landal"}).status_code == 200
+    assert client.post("/sessions/chat-1", json={"slug": "io"}).status_code == 200
+    assert client.delete("/credentials/landal").status_code == 204
+
+    assert events == [
+        ("bonzai-key-manager", "changed", {"kind": "credentials"}),
+        ("bonzai-key-manager", "changed", {"kind": "credentials"}),
+        ("bonzai-key-manager", "changed", {"kind": "sessions"}),
+        ("bonzai-key-manager", "changed", {"kind": "sessions"}),
+        ("bonzai-key-manager", "changed", {"kind": "credentials"}),
+    ]
+
+
+def test_prepare_route_fetches_shortlist_outside_mutation_lock(api, monkeypatch):
+    module, client, _home = api
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
+    lock_held_during_fetch = []
+
+    def probe(_api_key: str):
+        acquired = module._MUTATION_LOCK.acquire(blocking=False)
+        if acquired:
+            # RLock always succeeds on the same thread; check cross-thread contention via another thread.
+            module._MUTATION_LOCK.release()
+        import threading
+        other_could_acquire = []
+        t = threading.Thread(target=lambda: other_could_acquire.append(
+            module._MUTATION_LOCK.acquire(blocking=False) and (module._MUTATION_LOCK.release() or True)
+        ))
+        t.start()
+        t.join()
+        lock_held_during_fetch.append(not other_could_acquire[0])
+        return ["gpt-6-luna", "gemini-3.7-flash"]
+
+    monkeypatch.setattr(module, "_client_models", probe)
+    resp = client.post("/credentials/landal/route", json={"model": "gemini-3.7-flash"})
+    assert resp.status_code == 200
+    assert lock_held_during_fetch == [False]
+
+
+def test_backend_uses_only_public_hermes_imports():
+    source = API_PATH.read_text(encoding="utf-8")
+    assert "_auth_store_lock" not in source
+    assert "_load_auth_store" not in source
+    assert "_save_auth_store" not in source
+
+
+def test_key_checker_rejects_control_characters_without_leaking_secret(api):
+    _module, client, _home = api
+    response = client.post("/credentials/test", json={"api_key": "secret-line1\nX-Injected: bad"})
+    assert response.status_code == 200
+    assert response.json() == {"ok": False, "status": 400, "error": "Invalid API key format"}
+    assert "secret-line1" not in response.text
+
+
+def _make_state_db(home, rows):
+    """Build a real Hermes store via its public persistence API (no hand-written schema)."""
+    from persistence_assembly import open_persistence, profile_scope
+    from persistence.conversation.sessions import NewSession
+
+    with open_persistence(profile_scope(home=home)) as store:
+        for sid, parent, end_reason, extra in rows:
+            store.sessions.create(NewSession(session_id=sid, source=extra.get("source", "desktop"),
+                                             parent_session_id=parent, model_config=extra.get("model_config")))
+            if end_reason:
+                store.sessions.end(sid, end_reason)
+
+
+def _lineage_fixture(home):
+    _make_state_db(home, [
+        ("sess-root", None, "compression", {}),
+        ("sess-tip-1", "sess-root", "compression", {}),
+        ("sess-tip-2", "sess-tip-1", None, {}),
+        ("sess-sub", "sess-root", None, {"model_config": {"_delegate_from": "sess-root"}}),
+        ("sess-tool", "sess-tip-1", None, {"source": "tool"}),
+        ("sess-branch-parent", None, None, {}),
+        ("sess-branch-child", "sess-branch-parent", None, {}),
+    ])
+
+
+def test_session_keys_normalize_compression_lineage_without_merging_branches(api):
+    _module, client, home = api
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
+    _lineage_fixture(home)
+
+    # Writing against a compressed tip stores under the lineage root.
+    res = client.post("/sessions/sess-tip-2", json={"slug": "landal"})
+    assert res.status_code == 200
+    assert res.json() == {"session_id": "sess-root", "slug": "landal"}
+
+    # Reading exposes root bindings plus tip->root lineage aliases.
+    data = client.get("/sessions").json()
+    assert data["sessions"] == {"sess-root": "landal"}
+    assert data["lineage"] == {"sess-tip-1": "sess-root", "sess-tip-2": "sess-root"}
+
+    # Explicit branches stay independent.
+    branch_res = client.post("/sessions/sess-branch-child", json={"slug": "landal"})
+    assert branch_res.json()["session_id"] == "sess-branch-child"
+
+
+@pytest.mark.parametrize("child", ["sess-sub", "sess-tool"])
+def test_delegate_and_tool_children_never_overwrite_parent_binding(api, child):
+    _module, client, home = api
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
+    client.post("/credentials", json={"label": "Acme", "api_key": "acme-secret"})
+    _lineage_fixture(home)
+    client.post("/sessions/sess-root", json={"slug": "landal"})
+
+    res = client.post(f"/sessions/{child}", json={"slug": "acme"})
+    assert res.json() == {"session_id": child, "slug": "acme"}
+    data = client.get("/sessions").json()
+    assert data["sessions"] == {"sess-root": "landal", child: "acme"}
+    assert child not in data["lineage"]
+
+
+def test_new_choice_replaces_legacy_tip_binding_of_same_lineage(api):
+    _module, client, home = api
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
+    client.post("/credentials", json={"label": "Acme", "api_key": "acme-secret"})
+    _lineage_fixture(home)
+    # Pre-3.0 file: binding stored under a compression tip.
+    (home / "bonzai_session_keys.json").write_text(json.dumps({"sess-tip-1": "landal"}))
+    assert client.get("/sessions").json()["sessions"] == {"sess-root": "landal"}
+
+    client.post("/sessions/sess-tip-2", json={"slug": "acme"})
+    stored = json.loads((home / "bonzai_session_keys.json").read_text())
+    assert stored == {"sess-root": "acme"}
+    assert client.get("/sessions").json()["sessions"] == {"sess-root": "acme"}
+
+
+def test_root_binding_wins_over_stale_tip_binding(api):
+    _module, client, home = api
+    _lineage_fixture(home)
+    (home / "bonzai_session_keys.json").write_text(json.dumps({"sess-root": "acme", "sess-tip-2": "landal"}))
+    assert client.get("/sessions").json()["sessions"] == {"sess-root": "acme"}
+
+
+def test_lineage_falls_back_to_raw_ids_without_state_db(api):
+    _module, client, home = api
+    client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"})
+    assert client.post("/sessions/chat-x", json={"slug": "landal"}).json()["session_id"] == "chat-x"
+    assert client.get("/sessions").json() == {"sessions": {"chat-x": "landal"}, "lineage": {}}
+
+
+@pytest.mark.parametrize("api_key", ["abc\nINJECTED_VAR=1", "abc\x00def", "abc\rdef"])
+def test_add_rejects_control_characters_without_echo_or_orphaned_secret(api, api_key):
+    _module, client, home = api
+    response = client.post("/credentials", json={"label": "Landal", "api_key": api_key})
+    assert response.status_code == 422
+    assert "INJECTED" not in response.text and "abc" not in response.text
+    assert "BONZAI_LANDAL_API_KEY" not in _env(home)
+    # A retry with a valid key is not blocked by leftovers.
+    assert client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"}).status_code == 201
+
+
+def test_failed_secret_readback_leaves_no_orphaned_env_value(api, monkeypatch):
+    module, client, home = api
+    real_read = module._read_env_file
+    monkeypatch.setattr(module, "_read_env_file", lambda: {k: v for k, v in real_read().items() if k != "BONZAI_LANDAL_API_KEY"})
+    assert client.post("/credentials", json={"label": "Landal", "api_key": "landal-secret"}).status_code == 409
+    monkeypatch.setattr(module, "_read_env_file", real_read)
+    assert "BONZAI_LANDAL_API_KEY" not in _env(home)
 
 
 def test_read_only_listing_does_not_mutate_shared_config_cache(api):
@@ -818,3 +868,25 @@ def test_read_only_listing_does_not_mutate_shared_config_cache(api):
     client.get("/credentials")
     client.post("/credentials/test-stored", json={"id": "missing"})
     assert "model_aliases" not in module._read_config()
+
+
+def test_duplicate_of_default_key_is_flagged_not_refused(api):
+    _module, client, _home = api
+    res = client.post("/credentials", json={"label": "Extra key TEST", "api_key": "env-super-secret"})
+    assert res.status_code == 201
+    assert res.json()["credential"]["same_key_as"] == {"slug": "io", "label": "iO (Personal)"}
+    assert "env-super-secret" not in res.text
+    listed = {c["slug"]: c for c in client.get("/credentials").json()["credentials"]}
+    assert listed["extra-key-test"]["same_key_as"]["slug"] == "io"
+    assert "same_key_as" not in listed["io"]
+
+
+def test_two_clients_sharing_a_key_flag_the_later_one(api):
+    _module, client, _home = api
+    client.post("/credentials", json={"label": "Acme", "api_key": "shared-secret-1"})
+    client.post("/credentials", json={"label": "Beta", "api_key": "shared-secret-1"})
+    client.post("/credentials", json={"label": "Gamma", "api_key": "own-secret-2"})
+    listed = {c["slug"]: c for c in client.get("/credentials").json()["credentials"]}
+    assert "same_key_as" not in listed["acme"]
+    assert listed["beta"]["same_key_as"] == {"slug": "acme", "label": "Acme"}
+    assert "same_key_as" not in listed["gamma"]

@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """Cross-platform installer for the Bonzai Hermes provider and Key Manager.
 
-Works on macOS, Linux and Windows. Replaces manual terminal commands with
-a single script or one-click launcher that runs anywhere Python 3 is present.
+Works on macOS, Linux and Windows. Requires Hermes >= 0.23.3.
 
 Usage:
-    python install.py                # install (default)
-    python install.py --interactive  # interactive wizard (prompts for API key & defaults)
+    python install.py                # install or update in place (default)
+    python install.py --interactive  # interactive wizard (API key & defaults)
     python install.py --add-alias    # add a client-specific API key alias
     python install.py --update       # git pull (if a checkout) + reinstall
-    python install.py --uninstall    # remove plugin, overlay and cache
+    python install.py --uninstall    # remove plugin, key manager, and cache
     python install.py --check        # health check
 
 What it does on install:
-    1. Copies the `bonzai/` provider into ~/.hermes/plugins/model-providers/bonzai/
-       (auto-discovered by Hermes)
-    2. Installs and enables the Key Manager backend, then installs its Desktop
-       companion under the active profile's desktop-plugins directory
-    3. Injects the required HermesOverlay entry into hermes_cli/providers.py so
-       `hermes model` / `/model` recognise the provider
-    4. Configures default model, provider, and model_aliases in config.yaml
-    5. Clears the model cache so the new provider shows up
+    1. Copies `bonzai/` into ~/.hermes/plugins/model-providers/bonzai/
+    2. Copies `key-manager/` backend (without `desktop/`) into
+       ~/.hermes/plugins/bonzai-key-manager/ and enables it
+    3. Installs `desktop/plugin.js` app-level into
+       ~/.hermes/desktop-plugins/bonzai-key-manager/plugin.js (active by default)
+       and removes stale profile-scoped copies or pre-2.12 providers.py overlays
+    4. Migrates any 1.x manual client keys out of the Bonzai credential pool
+       into isolated `.env` + `model_aliases` entries
+    5. Configures Bonzai defaults and the `io` alias in config.yaml
+    6. Clears the provider model cache
 
 Honors the HERMES_HOME environment variable; falls back to ~/.hermes.
 """
@@ -28,20 +29,20 @@ Honors the HERMES_HOME environment variable; falls back to ~/.hermes.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-import ast
 import getpass
 import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Path resolution (cross-platform — uses pathlib, not bash $HOME expansion)
+# Path resolution
 # ---------------------------------------------------------------------------
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -59,9 +60,19 @@ HERMES_ROOT = resolve_hermes_root(HERMES_HOME)
 PLUGIN_DIR = HERMES_HOME / "plugins" / "model-providers" / "bonzai"
 KEY_MANAGER_ID = "bonzai-key-manager"
 KEY_MANAGER_DIR = HERMES_HOME / "plugins" / KEY_MANAGER_ID
-DESKTOP_PLUGIN_FILE = HERMES_HOME / "desktop-plugins" / KEY_MANAGER_ID / "plugin.js"
+APP_DESKTOP_PLUGIN_DIR = HERMES_ROOT / "desktop-plugins" / KEY_MANAGER_ID
+APP_DESKTOP_PLUGIN_FILE = APP_DESKTOP_PLUGIN_DIR / "plugin.js"
+PROFILE_DESKTOP_PLUGIN_DIR = HERMES_HOME / "desktop-plugins" / KEY_MANAGER_ID
+
+BONZAI_BASE_URL = "https://api-v2.bonzai.iodigital.com"
+DEFAULT_MODEL = "gemini-3.7-flash"
+# 0.23.3 ships persistence_assembly (public lineage reads used by the Key Manager).
+MIN_HERMES_VERSION = (0, 23, 3)
+RESERVED_ALIASES = frozenset({"io", "default", "bonzai", "bonzai-api-key"})
+
+
 def resolve_providers_file(root: Path) -> Path:
-    """Discover source without importing Hermes or loading its profile secrets."""
+    """Discover Hermes source without importing Hermes or loading profile secrets."""
     conventional = root / "hermes-agent" / "hermes_cli" / "providers.py"
     for candidate in (conventional, Path(sys.prefix).parent / "hermes_cli" / "providers.py"):
         if candidate.is_file():
@@ -85,37 +96,26 @@ SOURCE_DESKTOP_PLUGIN = SOURCE_KEY_MANAGER / "desktop" / "plugin.js"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 ENV_FILE = HERMES_HOME / ".env"
 
-OVERLAY = (
-    '    "bonzai": HermesOverlay(\n'
-    '        transport="openai_chat",\n'
-    '        auth_type="api_key",\n'
-    '        base_url_override="https://api-v2.bonzai.iodigital.com/",\n'
-    '        extra_env_vars=("BONZAI_API_KEY",),\n'
-    "    ),\n"
-)
-
 
 # ---------------------------------------------------------------------------
 # Python runtime and PyYAML self-healing
 # ---------------------------------------------------------------------------
 
 def _find_hermes_python() -> Path | None:
-    """Locate the Python executable inside Hermes's own virtualenv."""
+    """Locate the Python executable inside Hermes' own virtualenv."""
     roots = [
-        HERMES_ROOT / "hermes-agent", HERMES_ROOT,
+        HERMES_ROOT / "hermes-agent",
+        HERMES_ROOT,
         Path.home() / ".hermes" / "hermes-agent",
         Path.home() / ".local" / "share" / "hermes-agent",
         Path.home() / "AppData" / "Local" / "hermes-agent",
     ]
-    candidates = [
-        root / venv / executable
-        for root in roots
-        for venv in (".venv", "venv")
-        for executable in ("bin/python3", "bin/python", "Scripts/python.exe")
-    ]
-    for c in candidates:
-        if c.is_file():
-            return c
+    for root in roots:
+        for venv in (".venv", "venv"):
+            for executable in ("bin/python3", "bin/python", "Scripts/python.exe"):
+                candidate = root / venv / executable
+                if candidate.is_file():
+                    return candidate
     return None
 
 
@@ -145,19 +145,13 @@ except ImportError:
         except Exception:
             pass
     yaml = _load_hermes_yaml()
-    # Without either parser, config.yaml is never parsed or rewritten.
 
 
 # ---------------------------------------------------------------------------
 # Output styling
 # ---------------------------------------------------------------------------
 
-def _supports_unicode() -> bool:
-    enc = (sys.stdout.encoding or "").lower()
-    return "utf" in enc
-
-
-_U = _supports_unicode()
+_U = "utf" in (sys.stdout.encoding or "").lower()
 OK = "\u2705 " if _U else "[OK] "
 INFO = "\u2139\ufe0f  " if _U else "[i] "
 WARN = "\u26a0\ufe0f  " if _U else "[!] "
@@ -168,121 +162,122 @@ def log(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Overlay injection / removal
+# Legacy cleanup & cache helpers
 # ---------------------------------------------------------------------------
 
-def _overlay_content() -> tuple[str, str | None]:
-    """Validate providers.py and return its content plus a patched version."""
+def remove_legacy_overlay() -> None:
+    """Strip any leftover HermesOverlay patch written by pre-2.12 installers."""
     if not PROVIDERS_FILE.is_file():
-        raise RuntimeError(
-            f"providers.py not found at {PROVIDERS_FILE}; "
-            "cannot install the required Bonzai overlay"
-        )
-
-    content = PROVIDERS_FILE.read_text(encoding="utf-8")
-
-    if '"bonzai"' in content:
-        return content, None
-
-    m = re.search(
-        r"(HERMES_OVERLAYS\s*:\s*Dict\[str,\s*HermesOverlay\]\s*=\s*\{)(.*?)(\n\})",
-        content,
-        re.DOTALL,
-    )
-    if not m:
-        raise RuntimeError(
-            "Could not locate HERMES_OVERLAYS dict in providers.py; "
-            "refusing to modify an incompatible Hermes source file"
-        )
-
-    new_block = m.group(1) + m.group(2) + "\n" + OVERLAY.rstrip("\n") + m.group(3)
-    new_content = content[: m.start()] + new_block + content[m.end():]
-
-    if new_content == content:
-        raise RuntimeError("Overlay insertion produced no change; refusing to report success")
-
-    return content, new_content
-
-
-def _native_provider_resolution_supported() -> bool:
-    """Return whether this Hermes build resolves registered provider profiles.
-
-    Hermes added the generic ProviderProfile fallback to ``resolve_provider_full``
-    in the 0.21 line. On those builds Bonzai must not patch Hermes-owned source
-    files: an update can replace that file at any time and the patch is no longer
-    needed. Keep the source check deliberately narrow and fail closed for older
-    or unusual installations, where the legacy overlay remains the safe fallback.
-    """
+        return
     try:
-        tree = ast.parse(PROVIDERS_FILE.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError):
-        return False
-    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    resolver = functions.get("resolve_provider_full")
-    if resolver is None or "_plugin_profile_pdef" not in functions:
-        return False
-    # Inspect actual call paths, not comments or an exact upstream return spelling.
-    pending = [resolver]
-    visited = set()
-    while pending:
-        function = pending.pop()
-        if function.name in visited:
+        content = PROVIDERS_FILE.read_text(encoding="utf-8")
+        # Linear-time match without nested quantifiers (avoids backtracking on malformed files).
+        pattern = r'\n[ \t]*"bonzai":\s*HermesOverlay\((?:[^()]|\([^()]*\))*\),'
+        new_content, count = re.subn(pattern, "", content, count=1)
+        if not count:
+            return
+        mode = PROVIDERS_FILE.stat().st_mode & 0o777
+        fd, temporary = tempfile.mkstemp(prefix=".providers_", suffix=".tmp", dir=PROVIDERS_FILE.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(new_content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temporary, mode)
+            os.replace(temporary, PROVIDERS_FILE)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+        log(f"{OK}Removed legacy HermesOverlay entry from providers.py")
+    except OSError as exc:
+        log(f"{WARN}Could not clean legacy HermesOverlay entry in {PROVIDERS_FILE}: {exc}")
+
+
+def _legacy_profile_desktop_dirs() -> list[Path]:
+    """Return profile-scoped desktop-plugins/<id> dirs that could shadow the app-level plugin."""
+    found: list[Path] = []
+    seen: set[Path] = {APP_DESKTOP_PLUGIN_DIR}
+    if PROFILE_DESKTOP_PLUGIN_DIR not in seen:
+        seen.add(PROFILE_DESKTOP_PLUGIN_DIR)
+        if PROFILE_DESKTOP_PLUGIN_DIR.exists():
+            found.append(PROFILE_DESKTOP_PLUGIN_DIR)
+    profiles_dir = HERMES_ROOT / "profiles"
+    if profiles_dir.is_dir():
+        for profile_dir in sorted(profiles_dir.iterdir()):
+            candidate = profile_dir / "desktop-plugins" / KEY_MANAGER_ID
+            if candidate not in seen and candidate.exists():
+                seen.add(candidate)
+                found.append(candidate)
+    return found
+
+
+def _all_homes() -> list[Path]:
+    """The shared root plus every profile home under it."""
+    homes = [HERMES_ROOT]
+    profiles_dir = HERMES_ROOT / "profiles"
+    if profiles_dir.is_dir():
+        homes.extend(sorted(p for p in profiles_dir.iterdir() if p.is_dir()))
+    return homes
+
+
+def _stale_package_desktop_halves() -> list[Path]:
+    """plugins/<id>/desktop dirs in any home: Electron would pair them as an opt-in unified half."""
+    found = []
+    for home in _all_homes():
+        candidate = home / "plugins" / KEY_MANAGER_ID / "desktop"
+        if candidate.is_dir() and not candidate.is_symlink():
+            found.append(candidate)
+    return found
+
+
+def _app_desktop_marker() -> Path:
+    return APP_DESKTOP_PLUGIN_DIR / ".hermes-package.json"
+
+
+def _cleanup_legacy_profile_desktop_copies() -> None:
+    """Remove stale profile-scoped desktop-plugins copies (desktop plugins are app-level)."""
+    for folder in _legacy_profile_desktop_dirs():
+        if folder.is_symlink():
             continue
-        visited.add(function.name)
-        for node in ast.walk(function):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                if node.func.id == "_plugin_profile_pdef":
-                    return True
-                if node.func.id in functions:
-                    pending.append(functions[node.func.id])
-    return False
+        shutil.rmtree(folder)
+        log(f"{OK}Removed legacy profile-scoped desktop plugin copy at {folder}")
+    for folder in _stale_package_desktop_halves():
+        shutil.rmtree(folder)
+        log(f"{OK}Removed stale unified-package desktop half at {folder}")
 
 
-def add_overlay() -> None:
-    if not PROVIDERS_FILE.is_file():
-        log(f"{WARN}Hermes providers.py not found; skipping legacy overlay.")
+def _install_desktop_plugin() -> None:
+    """Install the Desktop companion at app-level desktop-plugins/ (active by default)."""
+    if APP_DESKTOP_PLUGIN_DIR.is_symlink():
+        log(f"{INFO}Keeping symlinked desktop plugin at {APP_DESKTOP_PLUGIN_DIR}")
         return
-    if _native_provider_resolution_supported():
-        # Remove the legacy patch when upgrading an installation that still has
-        # it. This restores Hermes-owned source to the native plugin path and
-        # prevents the next Hermes update from looking like a provider failure.
-        remove_overlay()
-        log(f"{INFO}Hermes natively resolves model-provider plugins; no overlay needed.")
-        return
-
-    _content, new_content = _overlay_content()
-
-    if new_content is None:
-        log(f"{INFO}Overlay for 'bonzai' already present.")
-        return
-
-    PROVIDERS_FILE.write_text(new_content, encoding="utf-8")
-    log(f"{OK}HermesOverlay entry added to providers.py")
+    APP_DESKTOP_PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    # Remove any unified-package marker so Hermes Desktop keeps defaultEnabled=true.
+    marker = _app_desktop_marker()
+    if marker.is_file():
+        marker.unlink()
+    shutil.copy2(SOURCE_DESKTOP_PLUGIN, APP_DESKTOP_PLUGIN_FILE)
+    _cleanup_legacy_profile_desktop_copies()
 
 
-def overlay_missing() -> bool:
-    if _native_provider_resolution_supported():
-        return False
-    if not PROVIDERS_FILE.is_file():
-        return False
-    return '"bonzai"' not in PROVIDERS_FILE.read_text(encoding="utf-8")
+def _other_homes_with_backend() -> list[Path]:
+    """Homes other than this one that still have the Key Manager backend installed."""
+    current = HERMES_HOME.resolve()
+    return [
+        home for home in _all_homes()
+        if home.resolve() != current and (home / "plugins" / KEY_MANAGER_ID / "plugin.yaml").is_file()
+    ]
 
 
-def remove_overlay() -> None:
-    if not PROVIDERS_FILE.is_file():
-        log(f"{INFO}providers.py not found; nothing to clean there.")
-        return
-
-    content = PROVIDERS_FILE.read_text(encoding="utf-8")
-    pattern = r'\n[ \t]*"bonzai":\s*HermesOverlay\((?:[^()]*|\([^()]*\))*\),'
-    new_content, n = re.subn(pattern, "", content, count=1)
-
-    if n == 0:
-        log(f"{INFO}No 'bonzai' overlay entry found.")
-        return
-
-    PROVIDERS_FILE.write_text(new_content, encoding="utf-8")
-    log(f"{OK}Removed HermesOverlay entry from providers.py")
+def _remove_desktop_plugin() -> None:
+    # The Desktop UI is app-level and shared: keep it while another profile still uses the backend.
+    others = _other_homes_with_backend()
+    if others:
+        log(f"{INFO}Keeping shared Desktop extension; still used by: {', '.join(str(h) for h in others)}")
+    elif APP_DESKTOP_PLUGIN_DIR.exists() and not APP_DESKTOP_PLUGIN_DIR.is_symlink():
+        shutil.rmtree(APP_DESKTOP_PLUGIN_DIR)
+        log(f"{OK}Removed {APP_DESKTOP_PLUGIN_DIR}")
+    _cleanup_legacy_profile_desktop_copies()
 
 
 def clear_cache() -> None:
@@ -292,7 +287,7 @@ def clear_cache() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Configuration & .env Helpers
+# Configuration & .env helpers
 # ---------------------------------------------------------------------------
 
 def _require_yaml() -> None:
@@ -330,15 +325,7 @@ def _load_config() -> dict:
 
 
 def _hermes_config_writer():
-    """Hermes' own comment-preserving config writer, or None when unavailable.
-
-    Only inside Hermes' own venv: importing a Hermes tree into a foreign
-    interpreter half-loads it (missing dependencies, other Python version).
-    The source tree is derived from the running venv, not from HERMES_HOME,
-    because a profile or scratch home need not sit next to the runtime. It
-    goes on sys.path because the editable install does not map every
-    top-level module (``hermes_yaml``).
-    """
+    """Hermes' own comment-preserving config writer, or None when unavailable."""
     source = Path(sys.prefix).resolve().parent
     if not (source / "hermes_cli" / "config.py").is_file():
         return None
@@ -356,7 +343,6 @@ def _save_config(config: dict) -> None:
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     writer = _hermes_config_writer()
     if writer is not None:
-        # Keeps the user's comments, key order and quoting intact.
         writer(CONFIG_FILE, config)
         return
     with tempfile.NamedTemporaryFile(
@@ -412,8 +398,10 @@ def get_env_var(var_name: str) -> str | None:
     """Read a variable from ~/.hermes/.env."""
     if not ENV_FILE.is_file():
         return None
-    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+    for line in ENV_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
         if line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
@@ -465,34 +453,30 @@ def configure_bonzai_defaults(api_key: str | None = None) -> None:
         set_env_var("BONZAI_API_KEY", api_key)
         log(f"{OK}BONZAI_API_KEY saved to {ENV_FILE}")
 
-    # Only a fresh configuration or an existing Bonzai selection is ours to fill.
     model_cfg = config.setdefault("model", {})
     if isinstance(model_cfg, dict) and (
         model_cfg.get("provider") == "bonzai" or not model_cfg
     ):
         model_cfg["provider"] = "bonzai"
-        model_cfg.setdefault("base_url", "https://api-v2.bonzai.iodigital.com")
+        model_cfg.setdefault("base_url", BONZAI_BASE_URL)
         if not model_cfg.get("default"):
-            model_cfg["default"] = "gpt-6-luna"
+            model_cfg["default"] = DEFAULT_MODEL
 
-    # Configure default aliases
     aliases = config.setdefault("model_aliases", {})
-    if isinstance(aliases, dict):
-        if "io" not in aliases:
-            aliases["io"] = {
-                "model": model_cfg.get("default", "gpt-6-luna") if isinstance(model_cfg, dict) and model_cfg.get("provider") == "bonzai" else "gpt-6-luna",
-                "provider": "bonzai",
-            }
+    if isinstance(aliases, dict) and "io" not in aliases:
+        default_model = (
+            model_cfg.get("default", DEFAULT_MODEL)
+            if isinstance(model_cfg, dict) and model_cfg.get("provider") == "bonzai"
+            else DEFAULT_MODEL
+        )
+        aliases["io"] = {"model": default_model, "provider": "bonzai"}
 
     _save_config(config)
     log(f"{OK}Bonzai alias 'io' configured in {CONFIG_FILE}; existing model selection preserved.")
 
 
-RESERVED_ALIASES = frozenset({"io", "default", "bonzai", "bonzai-api-key"})
-
-
 def slugify(name: str) -> str:
-    """Alias name for a client label; must match the Key Manager backend."""
+    """Alias name for a client label; matches the Key Manager backend."""
     slug = re.sub(r"[\s_]+", "-", name.strip().lower())
     slug = re.sub(r"[^a-z0-9-]", "", slug)
     return re.sub(r"-{2,}", "-", slug).strip("-")
@@ -540,12 +524,8 @@ def _installer_config_transaction():
         raise
 
 
-def add_client_alias(name: str, api_key: str, model: str = "gemini-3.7-flash") -> str:
-    """Add a client-specific API key and alias, converting spaces to hyphens.
-
-    Client keys are aliases, never credential-pool rows, so Hermes can never
-    rotate iO work onto a client key after a rate limit.
-    """
+def add_client_alias(name: str, api_key: str, model: str = DEFAULT_MODEL) -> str:
+    """Add a client-specific API key and alias, isolated from pool rotation."""
     clean_name = slugify(name)
     if not clean_name:
         raise ValueError("Invalid alias name. Please use letters, numbers, and hyphens only.")
@@ -563,12 +543,10 @@ def add_client_alias(name: str, api_key: str, model: str = "gemini-3.7-flash") -
     if _env_assignment_exists(env_var):
         raise ValueError(f"Environment variable '{env_var}' already exists. Choose a different name.")
 
-    # Check collisions before writing the secret so a failed add cannot change
-    # an existing key or leave an orphaned environment variable.
     aliases[clean_name] = {
         "model": model.strip(),
         "provider": "custom",
-        "base_url": "https://api-v2.bonzai.iodigital.com",
+        "base_url": BONZAI_BASE_URL,
         "key_env": env_var,
         "label": name.strip(),
     }
@@ -582,11 +560,11 @@ def add_client_alias(name: str, api_key: str, model: str = "gemini-3.7-flash") -
 
 
 # ---------------------------------------------------------------------------
-# Interactive Wizards
+# Interactive wizards
 # ---------------------------------------------------------------------------
 
 def prompt_api_key_if_needed() -> str | None:
-    """Prompt for the Bonzai API key with options to migrate to a client alias."""
+    """Prompt for the Bonzai API key with options to move an existing key."""
     existing_key = get_env_var("BONZAI_API_KEY")
     if existing_key:
         masked = existing_key[:8] + "..." + existing_key[-4:] if len(existing_key) > 12 else "***"
@@ -598,11 +576,11 @@ def prompt_api_key_if_needed() -> str | None:
             choice = input("Select an option (1-3) [1]: ").strip() or "1"
             if choice == "1":
                 return None
-            elif choice == "2":
+            if choice == "2":
                 client_name = input("Client / project name (e.g. landal, heineken): ").strip()
                 if not client_name:
                     return None
-                model = input("Preferred model for this client [gemini-3.7-flash]: ").strip() or "gemini-3.7-flash"
+                model = input(f"Preferred model for this client [{DEFAULT_MODEL}]: ").strip() or DEFAULT_MODEL
                 log("A different default iO key is required to move this key to a client.")
                 new_key = getpass.getpass("New default Bonzai API Key (Enter cancels the move): ").strip()
                 if not new_key or new_key == existing_key:
@@ -617,13 +595,11 @@ def prompt_api_key_if_needed() -> str | None:
                     return None
                 log(f"{OK}Moved existing key to alias '{slug}' and replaced the default key.")
                 return new_key
-            elif choice == "3":
-                pass  # Fall through to prompt
         except (EOFError, KeyboardInterrupt):
             return None
 
     log("")
-    log("👉 Get your Bonzai API key at: https://bonzai.iodigital.com/")
+    log("Get your Bonzai API key at: https://bonzai.iodigital.com/")
     try:
         key = getpass.getpass("Paste your Bonzai API Key here: ").strip()
         if key:
@@ -636,7 +612,7 @@ def prompt_api_key_if_needed() -> str | None:
 def interactive_add_alias() -> None:
     log("")
     log("====================================================")
-    log("  🌿 Add a Client-Specific Bonzai Alias")
+    log("  Add a Client-Specific Bonzai Alias")
     log("====================================================")
     try:
         name = input("Client name (e.g. landal, heineken): ").strip()
@@ -657,7 +633,7 @@ def interactive_add_alias() -> None:
         if not key:
             log(f"{WARN}No key provided. Operation cancelled.")
             return
-        model = input("Preferred model [gemini-3.7-flash]: ").strip() or "gemini-3.7-flash"
+        model = input(f"Preferred model [{DEFAULT_MODEL}]: ").strip() or DEFAULT_MODEL
         slug = add_client_alias(name, key, model)
         log("")
         log(f"{OK}Success! In Hermes chat, switch anytime with: /model {slug}")
@@ -671,7 +647,7 @@ def interactive_menu() -> None:
     while True:
         log("")
         log("====================================================")
-        log("  🌿 iO Bonzai Setup for Hermes")
+        log("  iO Bonzai Setup for Hermes")
         log("====================================================")
         log("[1] Install / Update Bonzai (Recommended)")
         log("[2] Add a Client Alias (Multiple API Keys)")
@@ -705,6 +681,213 @@ def interactive_menu() -> None:
 # Commands
 # ---------------------------------------------------------------------------
 
+_COPY_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+_COPY_IGNORE_BACKEND = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "desktop")
+
+
+def _is_manual_pool_row(row) -> bool:
+    """Manual API-key rows only, matching Hermes' own source test; OAuth/device-code rows stay."""
+    if not isinstance(row, dict):
+        return False
+    source = str(row.get("source", "")).strip().lower()
+    if not (source == "manual" or source.startswith("manual:")):
+        return False
+    return str(row.get("auth_type") or "api_key").strip().lower() == "api_key"
+
+
+def _is_own_bonzai_alias(entry) -> bool:
+    return (
+        isinstance(entry, dict)
+        and str(entry.get("provider", "")).strip() == "custom"
+        and str(entry.get("base_url", "")).strip().rstrip("/") == BONZAI_BASE_URL
+        and bool(re.fullmatch(r"BONZAI_[A-Z0-9_]+_API_KEY", str(entry.get("key_env", "")).strip()))
+    )
+
+
+def _legacy_pool_slug(
+    row: dict,
+    aliases: dict,
+    api_key: str,
+    claimed: set[str],
+    planned_secrets: dict[str, str],
+) -> str:
+    row_id = slugify(str(row.get("id") or ""))[:16] or "key"
+    base = slugify(str(row.get("label") or ""))
+    if not base or base in RESERVED_ALIASES:
+        base = f"client-{row_id}"
+    candidates = [base, f"{base}-{row_id}"] + [f"{base}-{row_id}-{i}" for i in range(2, 50)]
+    for candidate in candidates:
+        if candidate in RESERVED_ALIASES:
+            continue
+        existing = aliases.get(candidate)
+        env_var = f"BONZAI_{candidate.upper().replace('-', '_')}_API_KEY"
+        known_val = planned_secrets.get(env_var) if env_var in planned_secrets else get_env_var(env_var)
+        if candidate in claimed:
+            if known_val == api_key:
+                return candidate
+            continue
+        if existing is None:
+            if not _env_assignment_exists(env_var) or known_val == api_key:
+                return candidate
+        elif _is_own_bonzai_alias(existing):
+            existing_env = str(existing.get("key_env") or "").strip()
+            existing_val = planned_secrets.get(existing_env) if existing_env in planned_secrets else (
+                get_env_var(existing_env) if existing_env else None
+            )
+            # Merge only into an alias that already holds this exact key; a different
+            # key under the same label gets its own alias instead of being dropped.
+            if existing_val == api_key:
+                return candidate
+    return f"client-{row_id}"
+
+
+def _remove_pool_rows(auth_file: Path, row_ids: list[str], remaining: list) -> bool:
+    """Drop pool rows by id. Prefer Hermes' public writer; else lock, reread and replace atomically."""
+    if not row_ids:
+        return True
+    source = PROVIDERS_FILE.parent.parent
+    if (source / "hermes_cli" / "auth.py").is_file():
+        if str(source) not in sys.path:
+            sys.path.insert(0, str(source))
+        try:
+            from hermes_cli.auth import write_credential_pool
+        except ImportError:
+            pass  # Not Hermes' Python: fall through to the locked file update.
+        else:
+            try:
+                # Hermes merges back rows added concurrently; removed_ids drops only ours.
+                write_credential_pool("bonzai", remaining, removed_ids=row_ids)
+                return True
+            except Exception as exc:  # e.g. lock timeout: never write behind Hermes' back
+                log(f"{WARN}Hermes could not update its credential pool: {exc}")
+                return False
+    return _locked_pool_update(auth_file, set(row_ids))
+
+
+def _locked_pool_update(auth_file: Path, row_ids: set[str]) -> bool:
+    """Fallback when Hermes' modules cannot be imported: same lock file Hermes uses, fresh read."""
+    lock_path = auth_file.with_name("auth.lock")
+    if os.name == "nt":
+        log(f"{WARN}Run the installer with Hermes' Python to clean the credential pool on Windows.")
+        return False
+    try:
+        with open(lock_path, "a+") as lock:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            store = json.loads(auth_file.read_text(encoding="utf-8"))  # reread under the lock
+            pool = store.get("credential_pool")
+            rows = pool.get("bonzai") if isinstance(pool, dict) else None
+            if not isinstance(rows, list):
+                return True
+            pool["bonzai"] = [r for r in rows if not (isinstance(r, dict) and str(r.get("id") or "") in row_ids)]
+            fd, temporary = tempfile.mkstemp(prefix=".auth_", suffix=".tmp", dir=auth_file.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(store, indent=2) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, auth_file)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
+            return True
+    except (OSError, ValueError) as exc:
+        log(f"{WARN}Could not lock {auth_file} ({exc}); a running Hermes may hold it.")
+        return False
+
+
+def migrate_legacy_pool_entries() -> int:
+    """Move 1.x manual Bonzai credential-pool rows into isolated .env + model_aliases.
+
+    Uses Hermes' public ``write_credential_pool(..., removed_ids=...)`` when Hermes'
+    modules import; otherwise a locked, re-read, atomic ``auth.json`` update. Rows
+    holding the default ``BONZAI_API_KEY`` are dropped rather than made a client.
+    """
+    auth_file = HERMES_HOME / "auth.json"
+    if not auth_file.is_file():
+        return 0
+    try:
+        store = json.loads(auth_file.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    pool = store.get("credential_pool")
+    rows = pool.get("bonzai") if isinstance(pool, dict) else None
+    if not isinstance(rows, list):
+        return 0
+    manual_rows = [row for row in rows if _is_manual_pool_row(row)]
+    if not manual_rows:
+        return 0
+
+    config = _load_config()
+    aliases = config.setdefault("model_aliases", {})
+    model_cfg = config.get("model")
+    default_model = (
+        str(model_cfg.get("default") or DEFAULT_MODEL)
+        if isinstance(model_cfg, dict) and model_cfg.get("provider") == "bonzai"
+        else DEFAULT_MODEL
+    )
+
+    migrated_ids: list[str] = []
+    remaining = [row for row in rows if not _is_manual_pool_row(row)]
+    default_key = (get_env_var("BONZAI_API_KEY") or "").strip()
+    pending_secrets: list[tuple[str, str]] = []
+    planned_secrets: dict[str, str] = {}
+    claimed: set[str] = set()
+    moved = dropped = 0
+
+    for row in manual_rows:
+        api_key = str(row.get("access_token") or row.get("api_key") or "").strip()
+        row_id = str(row.get("id") or "").strip()
+        if not api_key or (default_key and api_key == default_key):
+            # Empty rows and duplicates of the default iO key are dropped, never turned into a client.
+            if row_id:
+                migrated_ids.append(row_id)
+            dropped += 1
+            continue
+        slug = _legacy_pool_slug(row, aliases, api_key, claimed, planned_secrets)
+        claimed.add(slug)
+        env_var = f"BONZAI_{slug.upper().replace('-', '_')}_API_KEY"
+        existing = aliases.get(slug)
+        if isinstance(existing, dict) and _is_own_bonzai_alias(existing):
+            existing.setdefault("label", str(row.get("label") or slug))
+            existing_env = str(existing.get("key_env") or env_var).strip()
+            if not get_env_var(existing_env) and existing_env not in planned_secrets:
+                pending_secrets.append((existing_env, api_key))
+                planned_secrets[existing_env] = api_key
+        else:
+            if not get_env_var(env_var) and env_var not in planned_secrets:
+                pending_secrets.append((env_var, api_key))
+                planned_secrets[env_var] = api_key
+            aliases[slug] = {
+                "model": default_model,
+                "provider": "custom",
+                "base_url": BONZAI_BASE_URL,
+                "key_env": env_var,
+                "label": str(row.get("label") or slug),
+            }
+        if row_id:
+            migrated_ids.append(row_id)
+        moved += 1
+
+    with _installer_config_transaction():
+        for env_var, api_key in pending_secrets:
+            set_env_var(env_var, api_key)
+        _save_config(config)
+
+    # Remove migrated rows from the pool only after .env + config.yaml succeeded.
+    if not _remove_pool_rows(auth_file, migrated_ids, remaining):
+        log(f"{WARN}Client keys were copied to isolated aliases, but the old pool rows could not be removed safely.")
+        log("   Close Hermes Desktop and run 'python install.py' again, or check with 'python install.py --check'.")
+        return moved
+
+    if moved:
+        log(f"{OK}Migrated {moved} legacy pooled client key(s) into isolated aliases")
+    if dropped:
+        log(f"{OK}Removed {dropped} redundant Bonzai pool entr{'y' if dropped == 1 else 'ies'} (empty or the default iO key)")
+    return moved
+
+
 def do_install(interactive: bool = False) -> None:
     log("Installing Bonzai Hermes plugin...")
     _load_config()  # Fail before replacing any installed files.
@@ -714,30 +897,27 @@ def do_install(interactive: bool = False) -> None:
         log("   Run this script from inside the repository.")
         sys.exit(1)
 
-    if PROVIDERS_FILE.is_file() and not _native_provider_resolution_supported():
-        _overlay_content()
-
     if PLUGIN_DIR.exists():
         log("Existing plugin detected - updating to newest version...")
         shutil.rmtree(PLUGIN_DIR)
     PLUGIN_DIR.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(SOURCE_PLUGIN, PLUGIN_DIR)
+    shutil.copytree(SOURCE_PLUGIN, PLUGIN_DIR, ignore=_COPY_IGNORE)
     log(f"{OK}Provider files installed to {PLUGIN_DIR}")
 
     if KEY_MANAGER_DIR.exists():
         shutil.rmtree(KEY_MANAGER_DIR)
-    shutil.copytree(SOURCE_KEY_MANAGER, KEY_MANAGER_DIR, ignore=shutil.ignore_patterns("desktop"))
-    DESKTOP_PLUGIN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(SOURCE_DESKTOP_PLUGIN, DESKTOP_PLUGIN_FILE)
+    KEY_MANAGER_DIR.parent.mkdir(parents=True, exist_ok=True)
+    # Exclude desktop/ from plugins/ so Electron does not register an opt-in unified duplicate.
+    shutil.copytree(SOURCE_KEY_MANAGER, KEY_MANAGER_DIR, ignore=_COPY_IGNORE_BACKEND)
+    _install_desktop_plugin()
     set_key_manager_enabled(True)
     log(f"{OK}Key Manager backend installed and enabled at {KEY_MANAGER_DIR}")
-    log(f"{OK}Desktop companion installed at {DESKTOP_PLUGIN_FILE}")
+    log(f"{OK}Key Manager Desktop extension installed at {APP_DESKTOP_PLUGIN_FILE}")
 
-    # 2. Register overlay & clear cache
-    add_overlay()
+    remove_legacy_overlay()
+    migrate_legacy_pool_entries()
     clear_cache()
 
-    # 3. Handle API Key and config defaults
     api_key = None
     if interactive or (sys.stdin.isatty() and not get_env_var("BONZAI_API_KEY")):
         api_key = prompt_api_key_if_needed()
@@ -749,7 +929,8 @@ def do_install(interactive: bool = False) -> None:
     log(f"{OK}Installation complete!")
     log("====================================================")
     log("Restart Hermes Desktop (or run 'hermes gateway restart').")
-    log("Use '/model io' to select Bonzai. Run 'python install.py --check' to verify configuration.")
+    log("Use the Bonzai key button next to the model picker in chat, or '/model io'.")
+    log("Run 'python install.py --check' to verify configuration.")
 
 
 def do_uninstall() -> None:
@@ -765,12 +946,10 @@ def do_uninstall() -> None:
     if KEY_MANAGER_DIR.exists():
         shutil.rmtree(KEY_MANAGER_DIR)
         log(f"{OK}Removed {KEY_MANAGER_DIR}")
-    if DESKTOP_PLUGIN_FILE.parent.exists():
-        shutil.rmtree(DESKTOP_PLUGIN_FILE.parent)
-        log(f"{OK}Removed {DESKTOP_PLUGIN_FILE.parent}")
+    _remove_desktop_plugin()
     set_key_manager_enabled(False)
 
-    remove_overlay()
+    remove_legacy_overlay()
     clear_cache()
 
     log("")
@@ -797,19 +976,15 @@ def do_update() -> None:
 
 
 def pooled_client_keys() -> int:
-    """Count manual Bonzai credential-pool rows (legacy Key Manager keys)."""
+    """Count manual Bonzai credential-pool rows that could cause cross-client rotation."""
     auth_file = HERMES_HOME / "auth.json"
     if not auth_file.is_file():
         return 0
     try:
-        import json
         rows = json.loads(auth_file.read_text(encoding="utf-8")).get("credential_pool", {}).get("bonzai", [])
     except Exception:
         return 0
-    return sum(
-        1 for row in rows
-        if isinstance(row, dict) and str(row.get("source", "")).strip().lower().startswith("manual")
-    )
+    return sum(1 for row in rows if _is_manual_pool_row(row))
 
 
 def stale_installed_files() -> list[str]:
@@ -819,13 +994,17 @@ def stale_installed_files() -> list[str]:
         (SOURCE_PLUGIN / "plugin.yaml", PLUGIN_DIR / "plugin.yaml"),
         (SOURCE_KEY_MANAGER / "plugin.yaml", KEY_MANAGER_DIR / "plugin.yaml"),
         (SOURCE_KEY_MANAGER / "dashboard" / "plugin_api.py", KEY_MANAGER_DIR / "dashboard" / "plugin_api.py"),
-        (SOURCE_DESKTOP_PLUGIN, DESKTOP_PLUGIN_FILE),
+        (SOURCE_DESKTOP_PLUGIN, APP_DESKTOP_PLUGIN_FILE),
     ]
-    return [
-        str(installed.relative_to(HERMES_HOME))
-        for source, installed in pairs
-        if source.is_file() and installed.is_file() and source.read_bytes() != installed.read_bytes()
-    ]
+    stale = []
+    for source, installed in pairs:
+        if source.is_file() and installed.is_file() and source.read_bytes() != installed.read_bytes():
+            base = HERMES_ROOT if installed == APP_DESKTOP_PLUGIN_FILE else HERMES_HOME
+            try:
+                stale.append(str(installed.relative_to(base)))
+            except ValueError:
+                stale.append(str(installed))
+    return stale
 
 
 def _hermes_version_str() -> str:
@@ -838,31 +1017,33 @@ def _hermes_version_str() -> str:
 
 
 def _hermes_version_ok(version_str: str) -> bool:
-    """Return True if the version is >= 0.21.0, or if it cannot be determined."""
+    """Return True if the version is >= MIN_HERMES_VERSION, or unknown."""
     if version_str == "unknown":
-        return True  # fail open
+        return True
     try:
-        try:
-            from packaging.version import Version
-            return Version(version_str) >= Version("0.21.0")
-        except ImportError:
-            pass
-        parts = version_str.strip().split(".")
-        major, minor = int(parts[0]), int(parts[1])
-        return (major, minor) >= (0, 21)
+        parts = [int(p) for p in re.findall(r"\d+", version_str)[:3]]
+        while len(parts) < 3:
+            parts.append(0)
+        return tuple(parts) >= MIN_HERMES_VERSION
     except Exception:
-        return True  # fail open on parse error
+        return True
 
 
 def do_check() -> int:
     """Diagnose the installation. Returns a process exit code."""
     problems = 0
 
+    if yaml is None:
+        log(f"{WARN}PyYAML is not available and Hermes' YAML parser could not be loaded.")
+        log("   Run the Install-Bonzai-Model-Provider launcher or use Hermes' Python.")
+        return 1
+
     hermes_version = _hermes_version_str()
     if _hermes_version_ok(hermes_version):
         log(f"{OK}Hermes version: {hermes_version}")
     else:
-        log(f"{WARN}Hermes {hermes_version} is too old. This plugin requires Hermes >= 0.21.0 (classify_api_error support). Run 'hermes update'.")
+        min_str = ".".join(str(p) for p in MIN_HERMES_VERSION)
+        log(f"{WARN}Hermes {hermes_version} is too old. This plugin requires Hermes >= {min_str}. Run 'hermes update'.")
         problems += 1
 
     if PLUGIN_DIR.is_dir():
@@ -882,26 +1063,37 @@ def do_check() -> int:
 
     if KEY_MANAGER_DIR.is_dir():
         manifest = KEY_MANAGER_DIR / "plugin.yaml"
-        if manifest.is_file():
-            try:
-                kind = yaml.safe_load(manifest.read_text(encoding="utf-8")).get("kind")
-            except Exception:
-                kind = None
-        else:
+        try:
+            kind = yaml.safe_load(manifest.read_text(encoding="utf-8")).get("kind") if manifest.is_file() else None
+        except Exception:
             kind = None
-        if kind == "backend" and (KEY_MANAGER_DIR / "dashboard" / "plugin_api.py").is_file():
+        has_api = (KEY_MANAGER_DIR / "dashboard" / "plugin_api.py").is_file()
+        if kind == "backend" and has_api:
             log(f"{OK}Key Manager backend installed at {KEY_MANAGER_DIR}")
         else:
-            log(f"{WARN}Key Manager manifest (kind: backend) or dashboard/plugin_api.py entrypoint missing/invalid")
+            log(f"{WARN}Key Manager manifest (kind: backend) or dashboard/plugin_api.py missing/invalid")
             problems += 1
     else:
         log(f"{WARN}Key Manager backend NOT installed (expected {KEY_MANAGER_DIR})")
         problems += 1
 
-    if DESKTOP_PLUGIN_FILE.is_file():
-        log(f"{OK}Desktop companion installed at {DESKTOP_PLUGIN_FILE}")
+    if APP_DESKTOP_PLUGIN_FILE.is_file():
+        log(f"{OK}Key Manager Desktop extension installed at {APP_DESKTOP_PLUGIN_FILE}")
     else:
-        log(f"{WARN}Desktop companion NOT installed (expected {DESKTOP_PLUGIN_FILE})")
+        log(f"{WARN}Key Manager Desktop extension NOT installed (expected {APP_DESKTOP_PLUGIN_FILE})")
+        problems += 1
+
+    halves = _stale_package_desktop_halves()
+    if halves:
+        log(f"{WARN}Stale desktop/ folder in a Key Manager package: {', '.join(str(p) for p in halves)}")
+        problems += 1
+    if _app_desktop_marker().is_file():
+        log(f"{WARN}{_app_desktop_marker()} makes Hermes Desktop treat the UI as opt-in (off by default)")
+        problems += 1
+
+    profile_copies = _legacy_profile_desktop_dirs()
+    if profile_copies:
+        log(f"{WARN}Legacy profile-scoped desktop plugin copy found: {', '.join(str(p) for p in profile_copies)}")
         problems += 1
 
     try:
@@ -910,23 +1102,10 @@ def do_check() -> int:
         log(f"{WARN}{exc}")
         backend_enabled = False
     if backend_enabled:
-        log(f"{OK}{KEY_MANAGER_ID} backend is enabled")
+        log(f"{OK}{KEY_MANAGER_ID} is enabled")
     else:
-        log(f"{WARN}{KEY_MANAGER_ID} backend is not enabled or is explicitly disabled")
+        log(f"{WARN}{KEY_MANAGER_ID} is not enabled or is explicitly disabled")
         problems += 1
-
-    if not PROVIDERS_FILE.is_file():
-        log(f"{WARN}Hermes providers.py is missing (expected {PROVIDERS_FILE})")
-        problems += 1
-    elif _native_provider_resolution_supported():
-        log(f"{OK}Hermes natively resolves the Bonzai provider profile (no overlay needed)")
-    elif overlay_missing():
-        log(f"{WARN}HermesOverlay entry is MISSING from providers.py.")
-        log("   A `hermes update` most likely replaced the file.")
-        log('   Without it /model reports "Unknown provider \'bonzai\'".')
-        problems += 1
-    else:
-        log(f"{OK}HermesOverlay entry present in providers.py")
 
     key = get_env_var("BONZAI_API_KEY")
     if key:
@@ -937,9 +1116,8 @@ def do_check() -> int:
 
     pooled = pooled_client_keys()
     if pooled:
-        log(f"{WARN}{pooled} client key(s) are still in the Bonzai credential pool.")
-        log("   Hermes can rotate iO work onto them after a rate limit.")
-        log("   Start Hermes Desktop once: the Bonzai Key Manager migrates them automatically.")
+        log(f"{WARN}{pooled} client key(s) found in the Bonzai credential pool ({HERMES_HOME / 'auth.json'}).")
+        log("   Remove manual pool entries so Hermes cannot rotate iO work onto a client key.")
         problems += 1
     else:
         log(f"{OK}No client keys in the Bonzai credential pool")
@@ -967,7 +1145,7 @@ def main() -> None:
     group.add_argument("--interactive", action="store_true", help="start interactive setup wizard")
     group.add_argument("--add-alias", action="store_true", help="add a client-specific API key alias")
     group.add_argument("--update", action="store_true", help="git pull + reinstall")
-    group.add_argument("--uninstall", action="store_true", help="remove plugin, overlay and cache")
+    group.add_argument("--uninstall", action="store_true", help="remove plugin, key manager, and cache")
     group.add_argument("--check", action="store_true", help="diagnose the install")
     args = parser.parse_args()
 

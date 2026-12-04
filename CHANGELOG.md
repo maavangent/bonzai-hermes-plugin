@@ -1,5 +1,44 @@
 # Changelog
 
+## Provider 2.12.0 / Key Manager 3.0.0 (2026-12-04)
+
+Requires **Hermes ≥ 0.23.3**.
+
+### What you'll notice
+
+- **Bonzai key chip next to the model picker.** Replaces the statusbar item and the side pane, and works in both the Redesign and Classic interface.
+- **A cleaner key list.** The key in use is on top with an accent stripe and an **In use** pill (**In use · verified** when Hermes confirms the live credential). Click a row to switch; **Test key / Rename / Remove** live in the row's ⋮ menu or on right-click.
+- **Notices only when something is off:** drift (with **Switch back**), key mismatch, a removed or pending key, an inactive route, or a shared key.
+- **Shared keys are flagged.** A client key identical to your personal key, or to another client's, gets a **Shared key** pill. It's a warning, not a block.
+- **The default key is now called iO (Personal).**
+- **Client names in the sidebar** on chats that use a client key, also after auto-compression.
+- **No extra switch to flip after installing.** The Desktop UI is on by default.
+
+### Fixes
+
+- Saving a key from the chip no longer sends your chat draft.
+- Subagent, branch and tool chats keep their own key instead of overwriting their parent's.
+- Picking a new key for a compressed chat replaces older choices for that conversation.
+- Switching works when Hermes reports a compressed chat by its newest segment.
+- In split view, only the focused chat's composer shows a chip, and it shrinks before the send button does.
+- Uninstalling one profile keeps the shared Desktop UI for the others.
+- Keys with line breaks or control characters are refused without echoing the key, and a failed save no longer leaves a stray `.env` entry.
+
+### Upgrade notes
+
+- **1.x client keys leave the credential pool.** Manual Bonzai API-key rows move to their own `.env` secret and alias before they're removed from the pool. OAuth rows and other providers stay. A row holding your personal key is dropped instead of becoming a client, and a different key under an existing label gets its own alias. If Hermes holds the pool lock, the installer skips this step and tells you; run it again later.
+- **Old copies are cleaned up:** profile-scoped Desktop UI copies, stray `desktop/` folders in backend packages, and any pre-2.12 `HermesOverlay` patch in `providers.py`.
+- **Removed:** the `install.sh`, `update.sh` and `uninstall.sh` wrappers (use `install.py` or the launchers), plus the 1.x `/credentials/{slug}/activate` and `GET /sessions/{id}` endpoints.
+
+### Under the hood
+
+- The active key comes from Hermes' `session.info` (`provider`, `credential_hint`); the saved choice is only used to detect drift.
+- Session bindings live on the compression lineage root, read through Hermes' public `persistence_assembly` API. That's why 0.23.3 is now the minimum.
+- Updates are event-driven (`plugin.bonzai-key-manager.changed`, `gateway.ready`, `session.info`), with one 5-minute safety refresh: 24 calls an hour, down from 180.
+- The UI is built from Hermes primitives (`RowButton`, `PanelRowMenu`, `PanelPill`, `PanelSectionLabel`, `StatusDot`). Every Tailwind class is checked against Hermes' compiled CSS.
+- The pool migration uses Hermes' public `write_credential_pool(..., removed_ids=...)`, or a locked, re-read atomic write without Hermes' modules. The overlay cleanup regex runs in linear time.
+- Private `hermes_cli.auth._*` imports and unused catalog metadata caching are removed. Client shortlist requests run outside the mutation lock.
+
 ## Provider 2.11.4 / Key Manager 2.1.4 (2026-12-03)
 
 - Installer locates Hermes' bundled YAML parser from the discovered Hermes source tree, rather than assuming the current Python's `sys.prefix` points there. It also finds the shared runtime when `HERMES_HOME` is profile-scoped.

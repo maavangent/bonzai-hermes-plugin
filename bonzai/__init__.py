@@ -81,7 +81,7 @@ def _offline_cache_path():
         return Path(home) / _OFFLINE_CACHE_NAME
 
 
-def _store_offline_models(models: list, *, api_key: str, items: list | None = None, metadata: list | None = None) -> None:
+def _store_offline_models(models: list, *, api_key: str) -> None:
     """Persist a successful fetch. Best-effort: never breaks a good fetch."""
     import tempfile
 
@@ -93,7 +93,6 @@ def _store_offline_models(models: list, *, api_key: str, items: list | None = No
         # pure-Python encoder and is ~10x slower for the same bytes.
         payload = json.dumps({
             "models": list(models), "ts": time.time(), "credential": _cache_key(api_key),
-            "items": metadata if metadata is not None else _catalog_metadata(items),
         })
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False) as handle:
             temporary = handle.name
@@ -171,11 +170,8 @@ _MAX_VERSIONS_PER_FAMILY = 3
 # Claude ids that spell the version BEFORE the family (claude-3-haiku,
 # claude-4-sonnet). The desktop picker derives its label straight from the model
 # id, so these render as "3 Haiku" / "4 Sonnet" next to "Haiku 4 5" — the same
-# family in two different word orders. We cannot rewrite them: the string we
-# return is also the id sent to the API, and `claude-haiku-3` is not a model
-# Bonzai serves. So a version-first id is shown ONLY when the API exposes no
-# family-first spelling for that same model (dedupe keeps the clean one); when
-# it is the only spelling it is dropped rather than shown inconsistently.
+# family in two different word orders. We cannot rewrite them because the string
+# we return is sent to the API, so version-first spellings are filtered out.
 _CLAUDE_VERSION_FIRST = re.compile(r"^claude-\d+(?:-\d+)?-(sonnet|opus|haiku)$")
 
 # Suffixes that mark a cheaper/faster derivative rather than a new flagship.
@@ -269,10 +265,10 @@ def _build_smart_shortlist(raw_models: list[str]) -> list[str]:
     from collections import defaultdict
 
     # Keep real selectable catalog IDs, remove routes/non-chat entries, and
-    # collapse duplicate Claude naming schemes without rewriting model IDs.
+    # drop version-first Claude spellings (e.g. claude-4-sonnet) that duplicate
+    # family-first spellings with inconsistent word order.
     kept: list[str] = []
     seen_ids: set[str] = set()
-    claude_ids: dict[str, str] = {}
     for model in raw_models:
         if not _valid_model_id(model) or model in seen_ids:
             continue
@@ -281,15 +277,6 @@ def _build_smart_shortlist(raw_models: list[str]) -> list[str]:
             continue
         if _CLAUDE_VERSION_FIRST.match(model):
             continue
-        identity, _version = _claude_identity(model)
-        if identity and identity in claude_ids:
-            previous = claude_ids[identity]
-            if re.match(r"^claude-(sonnet|opus|haiku)-\d", model):
-                kept[kept.index(previous)] = model
-                claude_ids[identity] = model
-            continue
-        if identity:
-            claude_ids[identity] = model
         kept.append(model)
 
     aliases = [model for model in _BONZAI_ALIAS_ORDER if model in kept]
@@ -381,49 +368,6 @@ def _max_tokens_key(model: str | None) -> str:
     m = re.sub(r"-\d{8}$", "", m)
     m = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", m)
     return m
-
-
-def _catalog_metadata(items) -> list[dict]:
-    """Whitelist validated catalog fields before persisting or applying them."""
-    result = []
-    if not isinstance(items, list):
-        return result
-    for item in items:
-        if not isinstance(item, dict) or not _valid_model_id(item.get("id")) or item.get("mode") != "chat":
-            continue
-        entry = {"id": item["id"], "mode": "chat"}
-        for field in ("max_input_tokens", "max_output_tokens"):
-            value = item.get(field)
-            if type(value) is int and value > 0:
-                entry[field] = value
-        result.append(entry)
-    return result
-
-
-def _catalog_capabilities(items: list[dict]) -> dict[str, dict]:
-    """Build a credential-local snapshot without mutating the SDK singleton.
-
-    Hermes capability/output hooks receive only a model, not its credential.
-    Keep credential-dependent catalog limits in their cache snapshot; exporting
-    them globally would affect concurrent keys and profiles. Only explicitly
-    declared provider-wide corrections are safe on model_capabilities.
-    """
-    capabilities: dict[str, dict] = {}
-    for item in _catalog_metadata(items):
-        model_id = item["id"]
-        entry: dict = {}
-        context = item.get("max_input_tokens")
-        output = item.get("max_output_tokens")
-        if type(context) is int and context > 0:
-            entry["context_window"] = context
-        if type(output) is int and output > 0:
-            entry["max_output_tokens"] = output
-        if model_id == "gemini-3.7-flash":
-            # Provider-scoped verified correction: the gateway underreports this.
-            entry["context_window"] = max(entry.get("context_window", 0), 1_048_576)
-        if entry:
-            capabilities[model_id] = entry
-    return capabilities
 
 
 def _classify_bonzai_error(
@@ -621,10 +565,9 @@ class BonzaiProfile(ProviderProfile):
 
             if raw_models:
                 shortlist = _build_smart_shortlist(raw_models)
-                metadata = _catalog_metadata(items)
-                _CACHE[cache_key] = {"models": shortlist, "ts": now, "items": metadata}
+                _CACHE[cache_key] = {"models": shortlist, "ts": now}
                 if persist:
-                    _store_offline_models(shortlist, api_key=api_key, metadata=metadata)
+                    _store_offline_models(shortlist, api_key=api_key)
                 logger.info("Bonzai: smart shortlist built with %d models", len(shortlist))
                 return list(shortlist)
 
@@ -633,31 +576,7 @@ class BonzaiProfile(ProviderProfile):
         return None
 
 
-def _profile_supports_field(field_name: str) -> bool:
-    """Return True when ProviderProfile's dataclass definition includes ``field_name``.
-
-    Hermes added ``classify_api_error`` (and similar optional kwargs) gradually.
-    On builds older than ~0.21 the field is absent from the dataclass, and passing
-    it as a keyword argument raises TypeError at import time — breaking the whole
-    plugin load. Checking the dataclass fields first lets the plugin degrade
-    gracefully: the capability is skipped on old builds instead of crashing.
-    """
-    import dataclasses
-    try:
-        return any(f.name == field_name for f in dataclasses.fields(ProviderProfile))
-    except TypeError:
-        # ProviderProfile is not a dataclass (e.g. a test stub). Fall back to
-        # checking class annotations, then hasattr on a dummy instance.
-        annotations = getattr(ProviderProfile, "__annotations__", {})
-        if field_name in annotations:
-            return True
-        try:
-            return hasattr(ProviderProfile(name="_probe"), field_name)
-        except Exception:
-            return False
-
-
-_PROFILE_KWARGS: dict = dict(
+bonzai = BonzaiProfile(
     name="bonzai",
     aliases=("bonzai-api", "io-bonzai", "iodigital"),
     display_name="Bonzai",
@@ -687,21 +606,7 @@ _PROFILE_KWARGS: dict = dict(
     model_capabilities={
         "gemini-3.7-flash": {"context_window": 1_048_576},
     },
-)
-
-# classify_api_error was added to ProviderProfile in Hermes ~0.21. Guard the kwarg
-# so the plugin loads cleanly on older builds (without error classification) instead
-# of crashing at import time with "unexpected keyword argument 'classify_api_error'".
-if _profile_supports_field("classify_api_error"):
-    _PROFILE_KWARGS["classify_api_error"] = _classify_bonzai_error
-else:
-    logger.warning(
-        "Bonzai: classify_api_error is not supported by this Hermes build. "
-        "Run 'hermes update' to enable Bonzai-specific error classification."
-    )
-
-bonzai = BonzaiProfile(
-    **_PROFILE_KWARGS,
+    classify_api_error=_classify_bonzai_error,
     # Deliberately EMPTY. Hermes merges fallback_models AHEAD of the live list
     # (hermes_cli/models.py::provider_model_ids), so any hand-written tuple here
     # pins a stale order to the top of the picker and buries newly released

@@ -12,27 +12,38 @@ import yaml
 
 INSTALLER = Path(__file__).parents[1] / "install.py"
 MANIFEST = Path(__file__).parents[1] / "bonzai" / "plugin.yaml"
+KEY_MANAGER_MANIFEST = Path(__file__).parents[1] / "key-manager" / "plugin.yaml"
 
-PROVIDERS_STUB = '''\
-"""Fake hermes_cli/providers.py for installer tests."""
+LEGACY_PROVIDERS_STUB = '''\
+"""Fake hermes_cli/providers.py with a legacy Bonzai overlay."""
 
 HERMES_OVERLAYS: Dict[str, HermesOverlay] = {
     "openai": HermesOverlay(
         transport="openai_chat",
         auth_type="api_key",
     ),
+    "bonzai": HermesOverlay(
+        transport="openai_chat",
+        auth_type="api_key",
+        base_url_override="https://api-v2.bonzai.iodigital.com/",
+        extra_env_vars=("BONZAI_API_KEY",),
+    ),
 }
 '''
 
 
 def test_provider_manifest_declares_v2_metadata():
-    manifest = MANIFEST.read_text()
+    provider = yaml.safe_load(MANIFEST.read_text())
+    km = yaml.safe_load(KEY_MANAGER_MANIFEST.read_text())
+    dashboard = json.loads((Path(__file__).parents[1] / "key-manager" / "dashboard" / "manifest.json").read_text())
 
-    assert "manifest_version: 2" in manifest
-    assert "api_version: 1" in manifest
-    assert "license: MIT" in manifest
-    assert "homepage: https://github.com/maavangent/bonzai-hermes-plugin" in manifest
-    assert yaml.safe_load(MANIFEST.read_text())["version"] == "2.11.4"
+    assert provider["manifest_version"] == 2
+    assert provider["api_version"] == 1
+    assert provider["license"] == "MIT"
+    assert provider["homepage"] == "https://github.com/maavangent/bonzai-hermes-plugin"
+    assert provider["version"] == "2.12.0"
+    assert km["version"] == "3.0.0"
+    assert dashboard["version"] == "3.0.0"
 
 
 def load_installer(home: Path):
@@ -42,13 +53,15 @@ def load_installer(home: Path):
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # install.py resolves paths at import time; retarget them at the temp home.
+    root = module.resolve_hermes_root(home)
     module.HERMES_HOME = home
-    module.HERMES_ROOT = module.resolve_hermes_root(home)
+    module.HERMES_ROOT = root
     module.PLUGIN_DIR = home / "plugins" / "model-providers" / "bonzai"
     module.KEY_MANAGER_DIR = home / "plugins" / "bonzai-key-manager"
-    module.DESKTOP_PLUGIN_FILE = home / "desktop-plugins" / "bonzai-key-manager" / "plugin.js"
-    module.PROVIDERS_FILE = home / "hermes-agent" / "hermes_cli" / "providers.py"
+    module.APP_DESKTOP_PLUGIN_DIR = root / "desktop-plugins" / "bonzai-key-manager"
+    module.APP_DESKTOP_PLUGIN_FILE = module.APP_DESKTOP_PLUGIN_DIR / "plugin.js"
+    module.PROFILE_DESKTOP_PLUGIN_DIR = home / "desktop-plugins" / "bonzai-key-manager"
+    module.PROVIDERS_FILE = root / "hermes-agent" / "hermes_cli" / "providers.py"
     module.CACHE_FILE = home / "provider_models_cache.json"
     module.CONFIG_FILE = home / "config.yaml"
     module.ENV_FILE = home / ".env"
@@ -85,6 +98,15 @@ def test_install_preflights_missing_yaml_before_replacing_files(env, monkeypatch
     with pytest.raises(RuntimeError, match="PyYAML"):
         installer.do_install()
     assert marker.read_text() == "keep me"
+
+
+def test_check_fails_cleanly_when_yaml_is_unavailable(env, monkeypatch, capsys):
+    _home, installer, _providers = env
+    monkeypatch.setattr(installer, "yaml", None)
+    assert installer.do_check() == 1
+    out = capsys.readouterr().out
+    assert "PyYAML is not available" in out
+    assert "manifest" not in out
 
 
 def test_installer_uses_importable_hermes_yaml_when_pyyaml_is_unavailable(tmp_path):
@@ -152,139 +174,120 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     providers = tmp_path / "hermes-agent" / "hermes_cli" / "providers.py"
     providers.parent.mkdir(parents=True)
-    providers.write_text(PROVIDERS_STUB)
+    providers.write_text("# Hermes native provider resolution\n")
     return tmp_path, load_installer(tmp_path), providers
 
 
-def test_missing_providers_file_skips_legacy_overlay(tmp_path):
-    installer = load_installer(tmp_path)
-    installer.add_overlay()
-
-
-def test_incompatible_overlays_dict_makes_overlay_installation_fatal(tmp_path):
+def test_install_strips_legacy_overlay_and_never_patches_providers_py(tmp_path):
     installer = load_installer(tmp_path)
     providers = installer.PROVIDERS_FILE
     providers.parent.mkdir(parents=True)
-    incompatible = "HERMES_OVERLAYS = dict(openai=HermesOverlay())\n"
-    providers.write_text(incompatible)
+    providers.write_text(LEGACY_PROVIDERS_STUB)
 
-    with pytest.raises(RuntimeError, match="Could not locate HERMES_OVERLAYS dict"):
-        installer.add_overlay()
+    installer.do_install()
 
-    assert providers.read_text() == incompatible
-
-
-def test_install_preflights_overlay_before_replacing_existing_files(tmp_path):
-    installer = load_installer(tmp_path)
-    providers = installer.PROVIDERS_FILE
-    providers.parent.mkdir(parents=True)
-    providers.write_text("HERMES_OVERLAYS = dict(openai=HermesOverlay())\n")
-    installer.PLUGIN_DIR.mkdir(parents=True)
-    marker = installer.PLUGIN_DIR / "existing.txt"
-    marker.write_text("keep me")
-
-    with pytest.raises(RuntimeError, match="Could not locate HERMES_OVERLAYS dict"):
-        installer.do_install()
-
-    assert marker.read_text() == "keep me"
-
-
-def test_overlay_is_injected_into_the_overlays_dict(env):
-    _home, installer, providers = env
-
-    installer.add_overlay()
-
-    assert '"bonzai": HermesOverlay(' in providers.read_text()
-
-
-def test_injecting_twice_does_not_duplicate_the_entry(env):
-    _home, installer, providers = env
-
-    installer.add_overlay()
-    installer.add_overlay()
-
-    assert providers.read_text().count('"bonzai": HermesOverlay(') == 1
-
-
-def test_the_injected_file_is_still_valid_python(env):
-    _home, installer, providers = env
-
-    installer.add_overlay()
-
-    # Compiles => no stray comma/indent damage in the user's Hermes source.
+    assert '"bonzai": HermesOverlay(' not in providers.read_text()
     compile(providers.read_text(), str(providers), "exec")
 
 
-def test_uninstall_restores_the_file_byte_for_byte(env):
-    _home, installer, providers = env
-    before = providers.read_text()
-
-    installer.add_overlay()
-    installer.remove_overlay()
-
-    assert providers.read_text() == before
-
-
-def test_a_hermes_update_that_dropped_the_overlay_is_detected(env):
-    _home, installer, providers = env
-
-    assert installer.overlay_missing() is True
-
-    installer.add_overlay()
-
-    assert installer.overlay_missing() is False
-
-
-def test_native_provider_resolution_removes_legacy_overlay(tmp_path):
+def test_remove_legacy_overlay_handles_malformed_input_in_linear_time(tmp_path):
+    import time
     installer = load_installer(tmp_path)
     providers = installer.PROVIDERS_FILE
     providers.parent.mkdir(parents=True)
-    native_source = '''
-HERMES_OVERLAYS = {
-    "bonzai": HermesOverlay(
-        transport="openai_chat",
-        auth_type="api_key",
-    ),
-}
-def _plugin_profile_pdef(name):
-    return None
-def resolve_provider_full(name):
-    pdef = _plugin_profile_pdef(name)
-    return pdef if pdef is not None and pdef.id != "custom" else None
-'''
-    providers.write_text(native_source)
+    malformed = '\n    "bonzai": HermesOverlay(' + ("x" * 200) + "\n"
+    providers.write_text(malformed)
 
-    installer.add_overlay()
+    start = time.perf_counter()
+    installer.remove_legacy_overlay()
+    elapsed = time.perf_counter() - start
 
-    assert '"bonzai": HermesOverlay(' not in providers.read_text()
-    assert installer.overlay_missing() is False
+    assert elapsed < 0.2
+    assert providers.read_text() == malformed
 
 
-def test_native_resolution_detection_ignores_formatting(env):
-    _home, installer, providers = env
-    providers.write_text('''
-def _plugin_profile_pdef(name):
-    return get_provider_profile(name)
-def resolve_provider_full(name):
-    resolved = _plugin_profile_pdef(name)
-    if resolved is not None:
-        return resolved
-    return None
-''')
-    before = providers.read_bytes()
-    assert installer._native_provider_resolution_supported()
-    installer.add_overlay()
-    assert providers.read_bytes() == before
+def test_install_migrates_1x_manual_pool_keys_out_of_credential_pool(env):
+    home, installer, _providers = env
+    (home / "auth.json").write_text(json.dumps({
+        "credential_pool": {
+            "bonzai": [
+                {"id": "env0", "source": "env:BONZAI_API_KEY", "label": "BONZAI_API_KEY"},
+                {"id": "m1", "source": "manual", "label": "Landal", "access_token": "landal-secret-1"},
+                {"id": "m2", "source": "manual", "label": "Landal", "access_token": "landal-secret-2"},
+            ],
+        },
+    }))
+    installer.configure_bonzai_defaults("default-secret")
+
+    installer.do_install()
+
+    cfg = installer._load_config()
+    assert "landal" in cfg["model_aliases"]
+    assert "landal-m2" in cfg["model_aliases"]
+    assert installer.get_env_var("BONZAI_LANDAL_API_KEY") == "landal-secret-1"
+    assert installer.get_env_var("BONZAI_LANDAL_M2_API_KEY") == "landal-secret-2"
+    assert installer.pooled_client_keys() == 0
+    assert installer.do_check() == 0
 
 
-def test_native_resolution_detection_does_not_trust_comments(env):
-    _home, installer, providers = env
-    providers.write_text(PROVIDERS_STUB + '''
-# def resolve_provider_full(
-# _plugin_profile_pdef
-# return pdef if pdef is not None and pdef.id != "custom" else None
-''')
-    assert not installer._native_provider_resolution_supported()
+def _write_pool(home, rows):
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {"bonzai": rows}}))
+
+
+def _pool_ids(home):
+    return [r["id"] for r in json.loads((home / "auth.json").read_text())["credential_pool"]["bonzai"]]
+
+
+def test_migration_keeps_distinct_key_under_existing_alias_label(env, capsys):
+    home, installer, _providers = env
+    installer.configure_bonzai_defaults("default-secret")
+    installer.set_env_var("BONZAI_LANDAL_API_KEY", "landal-existing")
+    cfg = installer._load_config()
+    cfg.setdefault("model_aliases", {})["landal"] = {
+        "model": "gemini-3.7-flash", "provider": "custom", "base_url": installer.BONZAI_BASE_URL,
+        "key_env": "BONZAI_LANDAL_API_KEY", "label": "Landal",
+    }
+    installer._save_config(cfg)
+    _write_pool(home, [{"id": "m9", "source": "manual", "label": "Landal", "access_token": "landal-other"}])
+
+    installer.migrate_legacy_pool_entries()
+
+    assert installer.get_env_var("BONZAI_LANDAL_API_KEY") == "landal-existing"
+    assert installer.get_env_var("BONZAI_LANDAL_M9_API_KEY") == "landal-other"
+    assert "landal-m9" in installer._load_config()["model_aliases"]
+    assert _pool_ids(home) == []
+    assert "landal-other" not in capsys.readouterr().out
+
+
+def test_migration_drops_default_key_duplicate_and_keeps_oauth_rows(env):
+    home, installer, _providers = env
+    installer.configure_bonzai_defaults("default-secret")
+    _write_pool(home, [
+        {"id": "env0", "source": "env:BONZAI_API_KEY"},
+        {"id": "dup", "source": "manual", "label": "api key 6", "access_token": "default-secret"},
+        {"id": "dev", "source": "manual:device_code", "auth_type": "oauth", "access_token": "oauth-token"},
+        {"id": "odd", "source": "manualfoo", "access_token": "x-secret"},
+    ])
+
+    installer.migrate_legacy_pool_entries()
+
+    aliases = installer._load_config().get("model_aliases", {})
+    assert not any("api-key" in name for name in aliases)
+    assert sorted(_pool_ids(home)) == ["dev", "env0", "odd"]
+    assert installer.pooled_client_keys() == 0
+
+
+def test_migration_fallback_refuses_to_write_while_auth_lock_is_held(env, monkeypatch):
+    import fcntl
+    home, installer, _providers = env
+    installer.configure_bonzai_defaults("default-secret")
+    _write_pool(home, [{"id": "m1", "source": "manual", "label": "Acme", "access_token": "acme-secret"}])
+    with open(home / "auth.lock", "a+") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        assert installer._locked_pool_update(home / "auth.json", {"m1"}) is False
+    assert _pool_ids(home) == ["m1"]
+    assert installer._locked_pool_update(home / "auth.json", {"m1"}) is True
+    assert _pool_ids(home) == []
 
 
 def test_providers_source_discovered_from_current_runtime(tmp_path, monkeypatch):
@@ -308,17 +311,7 @@ def test_find_hermes_python_supports_current_venv_names(tmp_path, monkeypatch, v
     assert installer._find_hermes_python() == candidate
 
 
-def test_overlay_is_reported_missing_when_a_hermes_update_rewrote_providers_py(env):
-    _home, installer, providers = env
-    installer.add_overlay()
-
-    # Simulate `hermes update` replacing the file with a fresh upstream copy.
-    providers.write_text(PROVIDERS_STUB)
-
-    assert installer.overlay_missing() is True
-
-
-def test_install_deploys_and_enables_key_manager_without_changing_other_plugins(env):
+def test_install_deploys_app_level_desktop_plugin_without_backend_duplicate(env):
     home, installer, _providers = env
     config = home / "config.yaml"
     config.write_text(yaml.safe_dump({
@@ -327,34 +320,42 @@ def test_install_deploys_and_enables_key_manager_without_changing_other_plugins(
             "disabled": ["bonzai-key-manager", "keep-disabled"],
         }
     }))
+    # Simulate a leftover unified marker at app-level desktop-plugins.
+    installer.APP_DESKTOP_PLUGIN_DIR.mkdir(parents=True)
+    (installer.APP_DESKTOP_PLUGIN_DIR / ".hermes-package.json").write_text('{"package":"bonzai-key-manager"}')
 
     installer.do_install()
 
     assert (installer.KEY_MANAGER_DIR / "plugin.yaml").is_file()
-    assert installer.DESKTOP_PLUGIN_FILE.read_bytes() == (
+    assert not (installer.KEY_MANAGER_DIR / "desktop").exists()
+    assert installer.APP_DESKTOP_PLUGIN_FILE.read_bytes() == (
         INSTALLER.parent / "key-manager" / "desktop" / "plugin.js"
     ).read_bytes()
+    assert not (installer.APP_DESKTOP_PLUGIN_DIR / ".hermes-package.json").exists()
     installed_config = yaml.safe_load(config.read_text())
     assert installed_config["plugins"]["enabled"] == ["bonzai-key-manager", "keep-enabled"]
     assert installed_config["plugins"]["disabled"] == ["keep-disabled"]
 
 
-def test_named_profile_keeps_both_key_manager_installations_profile_scoped(tmp_path):
+def test_install_writes_desktop_plugin_to_shared_root_and_cleans_profile_copies(tmp_path):
     root = tmp_path / ".hermes"
     profile_home = root / "profiles" / "work"
+    sibling_copy = root / "profiles" / "other" / "desktop-plugins" / "bonzai-key-manager"
+    sibling_copy.mkdir(parents=True)
+    (sibling_copy / "plugin.js").write_text("// stale sibling copy")
     installer = load_installer(profile_home)
-    installer.PROVIDERS_FILE.parent.mkdir(parents=True)
-    installer.PROVIDERS_FILE.write_text(PROVIDERS_STUB)
+    installer.PROFILE_DESKTOP_PLUGIN_DIR.mkdir(parents=True)
+    (installer.PROFILE_DESKTOP_PLUGIN_DIR / "plugin.js").write_text("// stale profile copy")
 
     installer.do_install()
 
-    assert installer.KEY_MANAGER_DIR == profile_home / "plugins" / "bonzai-key-manager"
-    assert installer.DESKTOP_PLUGIN_FILE == profile_home / "desktop-plugins" / "bonzai-key-manager" / "plugin.js"
-    assert installer.DESKTOP_PLUGIN_FILE.is_file()
-    assert not (root / "desktop-plugins" / "bonzai-key-manager" / "plugin.js").exists()
+    assert installer.APP_DESKTOP_PLUGIN_FILE == root / "desktop-plugins" / "bonzai-key-manager" / "plugin.js"
+    assert installer.APP_DESKTOP_PLUGIN_FILE.is_file()
+    assert not installer.PROFILE_DESKTOP_PLUGIN_DIR.exists()
+    assert not sibling_copy.exists()
 
 
-def test_uninstall_removes_both_key_manager_installations_and_only_its_enabled_key(env):
+def test_uninstall_removes_backend_and_app_level_desktop_copy(env):
     home, installer, _providers = env
     config = home / "config.yaml"
     config.write_text(yaml.safe_dump({
@@ -364,26 +365,77 @@ def test_uninstall_removes_both_key_manager_installations_and_only_its_enabled_k
         }
     }))
     installer.KEY_MANAGER_DIR.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.parent.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.write_text("installed")
+    installer.APP_DESKTOP_PLUGIN_DIR.mkdir(parents=True)
+    installer.APP_DESKTOP_PLUGIN_FILE.write_text("installed")
 
     installer.do_uninstall()
 
     assert not installer.KEY_MANAGER_DIR.exists()
-    assert not installer.DESKTOP_PLUGIN_FILE.parent.exists()
+    assert not installer.APP_DESKTOP_PLUGIN_DIR.exists()
     installed_config = yaml.safe_load(config.read_text())
     assert installed_config["plugins"]["enabled"] == ["keep-enabled"]
     assert installed_config["plugins"]["disabled"] == ["keep-disabled"]
 
 
-def test_check_requires_backend_desktop_file_and_enabled_state(env):
+def test_check_flags_duplicate_desktop_dir_inside_backend_or_profile_copy(env, capsys):
+    _home, installer, _providers = env
+    installer.configure_bonzai_defaults("synthetic-value")
+    installer.do_install()
+    assert installer.do_check() == 0
+
+    dup = installer.KEY_MANAGER_DIR / "desktop"
+    dup.mkdir(parents=True)
+    (dup / "plugin.js").write_text("// duplicate")
+    assert installer.do_check() == 1
+    assert "Stale desktop/ folder" in capsys.readouterr().out
+
+
+def test_install_cleans_stale_desktop_half_in_any_profile_and_check_flags_marker(env, capsys):
     home, installer, _providers = env
+    installer.configure_bonzai_defaults("synthetic-value")
+    other = home / "profiles" / "work" / "plugins" / "bonzai-key-manager" / "desktop"
+    other.mkdir(parents=True)
+    (other / "plugin.js").write_text("// 3.0-dev unified half")
+    installer.do_install()
+    assert not other.exists()
+    assert installer.do_check() == 0
+
+    installer._app_desktop_marker().write_text("{}")
+    assert installer.do_check() == 1
+    assert "opt-in" in capsys.readouterr().out
+
+
+def test_uninstall_keeps_shared_desktop_ui_while_another_profile_uses_it(tmp_path, monkeypatch):
+    other = tmp_path / "profiles" / "work"
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    providers = tmp_path / "hermes-agent" / "hermes_cli" / "providers.py"
+    providers.parent.mkdir(parents=True)
+    providers.write_text("# Hermes native provider resolution\n")
+    installer = load_installer(other)
+    installer.do_install()
+    assert installer.APP_DESKTOP_PLUGIN_FILE.is_file()
+
+    # The default home also has the backend installed.
+    root_backend = tmp_path / "plugins" / "bonzai-key-manager"
+    root_backend.mkdir(parents=True)
+    (root_backend / "plugin.yaml").write_text("name: bonzai-key-manager\nkind: backend\n")
+
+    installer.do_uninstall()
+    assert installer.APP_DESKTOP_PLUGIN_FILE.is_file()
+
+    root_backend.joinpath("plugin.yaml").unlink()
+    installer.do_uninstall()
+    assert not installer.APP_DESKTOP_PLUGIN_FILE.exists()
+
+
+def test_check_requires_app_level_desktop_file_and_enabled_state(env):
+    _home, installer, _providers = env
     installer.configure_bonzai_defaults("synthetic-value")
     installer.do_install()
 
     assert installer.do_check() == 0
 
-    installer.DESKTOP_PLUGIN_FILE.unlink()
+    installer.APP_DESKTOP_PLUGIN_FILE.unlink()
     assert installer.do_check() == 1
 
 
@@ -394,16 +446,13 @@ def test_check_rejects_key_manager_with_wrong_manifest_kind(env, capsys):
     assert installer.do_check() == 0
     (installer.KEY_MANAGER_DIR / "plugin.yaml").write_text("name: bonzai-key-manager\nkind: standalone\n")
     assert installer.do_check() == 1
-    assert "kind: backend" in capsys.readouterr().out
+    assert "Key Manager manifest" in capsys.readouterr().out
 
 
 def test_check_rejects_key_manager_when_explicitly_disabled(env):
     home, installer, _providers = env
-    installer.PLUGIN_DIR.mkdir(parents=True)
-    installer.add_overlay()
-    installer.KEY_MANAGER_DIR.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.parent.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.write_text("installed")
+    installer.configure_bonzai_defaults("synthetic-value")
+    installer.do_install()
     (home / "config.yaml").write_text(yaml.safe_dump({
         "plugins": {
             "enabled": ["bonzai-key-manager"],
@@ -437,46 +486,26 @@ def test_update_stops_when_git_pull_fails(env, tmp_path, monkeypatch):
     assert installed is False
 
 
-@pytest.mark.parametrize(
-    ("script_name", "installer_args"),
-    [
-        ("install.sh", '"$@"'),
-        ("update.sh", '--update "$@"'),
-        ("uninstall.sh", '--uninstall "$@"'),
-    ],
-)
-def test_legacy_shell_scripts_are_thin_python_wrappers(script_name, installer_args):
-    script = (INSTALLER.parent / script_name).read_text()
-
-    assert f'exec "${{PYTHON:-python3}}" "$SCRIPT_DIR/install.py" {installer_args}' in script
-    assert len(script.splitlines()) <= 6
-
-
-def test_check_fails_when_shared_hermes_source_is_missing(tmp_path):
-    installer = load_installer(tmp_path)
-    installer.PLUGIN_DIR.mkdir(parents=True)
-    installer.KEY_MANAGER_DIR.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.parent.mkdir(parents=True)
-    installer.DESKTOP_PLUGIN_FILE.write_text("installed")
-    installer.set_key_manager_enabled(True)
-
-    assert installer.do_check() == 1
+def test_legacy_shell_wrappers_removed():
+    for name in ("install.sh", "update.sh", "uninstall.sh"):
+        assert not (INSTALLER.parent / name).exists()
 
 
 def test_install_command_succeeds_without_hermes_source(tmp_path):
-    env = os.environ.copy()
-    env["HERMES_HOME"] = str(tmp_path)
+    env_vars = os.environ.copy()
+    env_vars["HERMES_HOME"] = str(tmp_path)
 
     result = subprocess.run(
         [sys.executable, str(INSTALLER)],
         cwd=INSTALLER.parent,
-        env=env,
+        env=env_vars,
         capture_output=True,
         text=True,
     )
 
     assert result.returncode == 0
-    assert "skipping legacy overlay" in result.stdout
+    assert (tmp_path / "desktop-plugins" / "bonzai-key-manager" / "plugin.js").is_file()
+    assert not (tmp_path / "plugins" / "bonzai-key-manager" / "desktop").exists()
 
 
 def test_env_var_get_and_set(tmp_path):
@@ -501,9 +530,10 @@ def test_configure_bonzai_defaults(tmp_path):
 
     config = installer._load_config()
     assert config["model"]["provider"] == "bonzai"
-    assert config["model"]["default"] == "gpt-6-luna"
+    assert config["model"]["default"] == "gemini-3.7-flash"
     assert "io" in config["model_aliases"]
     assert config["model_aliases"]["io"]["provider"] == "bonzai"
+    assert config["model_aliases"]["io"]["model"] == "gemini-3.7-flash"
 
 
 @pytest.mark.parametrize("model", [
@@ -761,10 +791,12 @@ def test_check_flags_client_keys_left_in_the_credential_pool(env):
 
 
 @pytest.mark.parametrize("missing", [
-    ".env", "plugins/model-providers/bonzai/__init__.py",
+    ".env",
+    "plugins/model-providers/bonzai/__init__.py",
     "plugins/model-providers/bonzai/plugin.yaml",
     "plugins/bonzai-key-manager/dashboard/plugin_api.py",
     "plugins/bonzai-key-manager/plugin.yaml",
+    "desktop-plugins/bonzai-key-manager/plugin.js",
 ])
 def test_health_check_rejects_missing_required_artifacts(env, missing, capsys):
     home, installer, _providers = env
@@ -809,7 +841,7 @@ def test_check_flags_a_stale_installed_copy(env):
     installer.do_install()
     assert installer.stale_installed_files() == []
 
-    installer.DESKTOP_PLUGIN_FILE.write_text("// older build")
+    installer.APP_DESKTOP_PLUGIN_FILE.write_text("// older build")
 
     assert installer.stale_installed_files() == ["desktop-plugins/bonzai-key-manager/plugin.js"]
     assert installer.do_check() == 1

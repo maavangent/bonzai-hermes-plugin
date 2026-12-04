@@ -102,21 +102,6 @@ def test_in_process_cache_is_scoped_per_key(plugin, monkeypatch):
     assert all("key-" not in key for key in plugin._CACHE)
 
 
-def test_in_process_cache_restores_its_credential_metadata(plugin, monkeypatch):
-    class Response:
-        def __init__(self, limit): self.limit = limit
-        def __enter__(self): return self
-        def __exit__(self, *_): return False
-        def read(self, _size=-1): return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_output_tokens": self.limit}]}).encode()
-    monkeypatch.setattr(plugin, "_open_catalog", lambda request, **k: Response(4096 if request.get_header("Authorization").endswith("a") else 8192))
-    plugin.bonzai.fetch_models(api_key="synthetic-a")
-    plugin.bonzai.fetch_models(api_key="synthetic-b")
-    assert plugin._catalog_capabilities(plugin._CACHE[plugin._cache_key("synthetic-b")]["items"])["gpt-6.1-sol"]["max_output_tokens"] == 8192
-    plugin.bonzai.fetch_models(api_key="synthetic-a")
-    assert plugin._catalog_capabilities(plugin._CACHE[plugin._cache_key("synthetic-a")]["items"])["gpt-6.1-sol"]["max_output_tokens"] == 4096
-    assert plugin.bonzai.get_max_tokens("gpt-6.1-sol") == 32768
-
-
 def test_credential_catalog_limits_do_not_mutate_provider_wide_metadata(plugin, monkeypatch):
     baseline = dict(plugin.bonzai.model_capabilities)
     class Response:
@@ -250,34 +235,26 @@ def test_offline_cache_replace_is_atomic_and_owner_only(plugin, tmp_path, monkey
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_offline_start_restores_catalog_metadata(plugin, monkeypatch):
+def test_offline_start_keeps_shortlist_without_persisting_extra_metadata(plugin, monkeypatch):
     class Response:
         def __enter__(self): return self
         def __exit__(self, *_): return False
         def read(self, _size=-1):
-            return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_input_tokens": 200000, "max_output_tokens": 4096}]}).encode()
+            return json.dumps({"data": [{"id": "gpt-6.1-sol", "mode": "chat", "max_input_tokens": 200000, "internal": "must-not-persist"}]}).encode()
 
     monkeypatch.setattr(plugin, "_open_catalog", lambda *a, **k: Response())
-    assert plugin.bonzai.fetch_models(api_key="dummy") == ["gpt-6.1-sol"]
+    assert plugin.bonzai.fetch_models(api_key="synthetic") == ["gpt-6.1-sol"]
     plugin._CACHE.clear()
     def offline(*a, **k): raise OSError("offline")
     monkeypatch.setattr(plugin, "_open_catalog", offline)
-    assert plugin.bonzai.fetch_models(api_key="dummy") == ["gpt-6.1-sol"]
-    saved = json.loads(plugin._offline_cache_path().read_text())
-    assert plugin._catalog_capabilities(saved["items"])["gpt-6.1-sol"]["context_window"] == 200000
+    assert plugin.bonzai.fetch_models(api_key="synthetic") == ["gpt-6.1-sol"]
+    raw_saved = plugin._offline_cache_path().read_text()
+    saved = json.loads(raw_saved)
+    assert set(saved) == {"models", "ts", "credential"}
+    assert "must-not-persist" not in raw_saved
+    assert "synthetic" not in raw_saved
     assert "gpt-6.1-sol" not in plugin.bonzai.model_capabilities
     assert plugin.bonzai.get_max_tokens("gpt-6.1-sol") == 32768
-
-
-def test_cache_persists_only_validated_metadata(plugin, tmp_path):
-    plugin._store_offline_models(["gpt-6.1-sol"], api_key="synthetic", items=[
-        {"id": "gpt-6.1-sol", "mode": "chat", "max_input_tokens": 200000, "max_output_tokens": 4096, "internal": "must-not-persist"},
-        {"id": "bad id", "mode": "chat", "max_output_tokens": True},
-    ])
-    saved = (tmp_path / "bonzai_models_cache.json").read_text()
-    assert "must-not-persist" not in saved
-    assert "synthetic" not in saved
-    assert "bad id" not in saved
 
 
 def test_invalid_live_catalog_does_not_replace_last_good_cache(plugin, monkeypatch):

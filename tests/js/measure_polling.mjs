@@ -1,7 +1,6 @@
 // Measure background request volume of the Desktop companion.
-// Mounts the always-visible status chip (and optionally the open manager),
-// captures every setInterval the plugin schedules, fires each tick once and
-// counts the host/REST calls it makes. Output: calls per hour while visible.
+// Mounts the titlebar control and manager, captures every setInterval the
+// plugin schedules, and reports calls per hour while visible.
 //   node tests/js/measure_polling.mjs key-manager/desktop/plugin.js
 import { register, createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -20,7 +19,7 @@ globalThis.window = dom.window; globalThis.document = dom.window.document; globa
 
 const timers = [];
 const realSetInterval = globalThis.setInterval;
-globalThis.setInterval = (fn, ms, ...rest) => { const t = { fn, ms, live: true }; timers.push(t); const h = realSetInterval(() => {}, 1 << 30); t.handle = h; return h; };
+globalThis.setInterval = (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); const h = realSetInterval(() => {}, 1 << 30); t.handle = h; return h; };
 const realClear = globalThis.clearInterval;
 globalThis.clearInterval = h => { for (const t of timers) if (t.handle === h) t.live = false; realClear(h); };
 
@@ -29,7 +28,14 @@ const { createRoot } = await import('react-dom/client');
 const sdk = await import('./sdk-stub.mjs');
 const plugin = (await import(pathToFileURL(process.argv[2]).href)).default;
 const registered = [];
-plugin.register({ ...sdk.ctx, storage: sdk.storage, rest: sdk.rest, registerMany: items => registered.push(...items), registerSettingsPage: () => {} });
+let settings;
+plugin.register({
+  ...sdk.ctx,
+  storage: sdk.storage,
+  rest: sdk.rest,
+  registerMany: items => registered.push(...items),
+  registerSettingsPage: page => { settings = page; },
+});
 const tick = () => act(async () => { await new Promise(r => setTimeout(r, 15)); });
 
 async function measure(label, elements) {
@@ -52,13 +58,12 @@ async function measure(label, elements) {
   return { label, timers: live.length, calls_per_hour: Math.round(perHour), detail };
 }
 
-const React = await import('react');
-const { jsx, Fragment } = await import('react/jsx-runtime');
-const status = registered.find(i => i.id === 'status');
-const manager = registered.find(i => i.id === 'manager');
+const { Fragment } = await import('react');
+const { jsx } = await import('react/jsx-runtime');
+const composerKey = registered.find(i => i.id === 'composer-key');
 const results = [
-  await measure('status chip only', () => status.data.label),
-  await measure('chip + open manager', () => jsx(Fragment, { children: [status.data.label, manager.render()] })),
+  await measure('composer control only', () => composerKey.render()),
+  await measure('composer + settings manager', () => jsx(Fragment, { children: [jsx('div', { children: composerKey.render() }, 'cmp'), jsx('div', { children: settings.render() }, 'mgr')] })),
 ];
 process.stdout.write(JSON.stringify(results, null, 2) + '\n');
 process.exit(0);

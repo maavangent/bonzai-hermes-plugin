@@ -1,145 +1,101 @@
 import {
   atom,
-  Badge,
   Button,
+  COMPOSER_AREAS,
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  gatewayActivationEpoch,
   GlyphSpinner,
+  host,
+  icons,
   Input,
   PALETTE_AREA,
-  PANES_AREA,
-  ScrollArea,
-  Separator,
-  STATUSBAR_AREAS,
+  PanelPill,
+  PanelRowMenu,
+  PanelSectionLabel,
+  pluginSettingsHref,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  RowButton,
+  SESSION_ROW_AREAS,
   StatusDot,
-  host,
+  useGatewayActivationEpoch,
   useQuery,
   useQueryClient,
   useValue,
 } from "@hermes/plugin-sdk";
-import * as sdk from "@hermes/plugin-sdk";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
 const PLUGIN_ID = "bonzai-key-manager";
+const PROVIDER = "bonzai";
+const CLIENT_PROVIDER_PREFIX = "custom:bonzai-key-";
+const DEFAULT_SLUG = "io";
 const QUERY_KEY = [PLUGIN_ID, "credentials"];
 const SESSIONS_QUERY_KEY = [PLUGIN_ID, "sessions"];
-const DEFAULT_SLUG = "io";
-const DEFAULT_LABEL = "iO (Default)";
 const INFO_QUERY_KEY = [PLUGIN_ID, "owner-info"];
-const pendingSelections = atom({});
 const PENDING_STORAGE_KEY = "unverified-pending-switches";
+const CHANGED_EVENT = `plugin.${PLUGIN_ID}.changed`;
+// Gentle safety net for CLI/installer edits, reconnects, and isolated plugin hosts (~24 calls/hr).
+const SAFETY_REFETCH_MS = 300_000;
+
+const pendingSelections = atom({});
+const sessionBadgeMap = atom({});
+// tip -> lineage root from GET /sessions, so session.info for a compressed tip still
+// reads as the selected chat (Hermes matches tip and root as one conversation too).
+const sessionLineageAtom = atom({});
+
+function sameStoredChat(infoStoredId, selectedStoredId, lineage = sessionLineageAtom.get()) {
+  if (!infoStoredId || infoStoredId === selectedStoredId) return true;
+  if (!selectedStoredId) return false;
+  const root = (sid) => lineage?.[sid] ?? sid;
+  return root(infoStoredId) === root(selectedStoredId);
+}
+
+// Unbound chats are absent from the lineage map; ask the backend only when the cheap check fails.
+async function confirmSameStoredChat(ctx, infoStoredId, selectedStoredId, lineage) {
+  if (sameStoredChat(infoStoredId, selectedStoredId, lineage)) return true;
+  if (!selectedStoredId) return false;
+  try {
+    const roots = unwrap(await ctx.rest("/lineage", { method: "POST", body: { ids: [infoStoredId, selectedStoredId] } }))?.roots;
+    return Boolean(roots && roots[infoStoredId] && roots[infoStoredId] === roots[selectedStoredId]);
+  } catch {
+    return false;
+  }
+}
+
 function storePending(ctx, value) {
-  // Labels/opaque aliases only; never persist keys. Write before updating UI.
+  // Labels and opaque slugs only; never persist secrets.
   ctx.storage?.set(PENDING_STORAGE_KEY, value);
   pendingSelections.set(value);
 }
+
+const currentEpoch = () => (typeof gatewayActivationEpoch === "function" ? gatewayActivationEpoch() : null);
 const focusedBusy = () => host.state.busy?.get() !== false;
 const waitForIdle = () => host.notify({ kind: "warning", message: "Wait until this chat is idle before switching client keys." });
-const identityKey = (identity) => JSON.stringify([identity.owner?.connectionId, identity.owner?.profile, identity.runtimeId, identity.storedId]);
 
-const styles = {
-  pane: {
-    display: "flex",
-    flexDirection: "column",
-    height: "100%",
-    minWidth: 0,
-    userSelect: "none",
-  },
-  body: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 12,
-    padding: 12,
-  },
-  headerBox: {
-    padding: "8px 10px",
-    borderRadius: 8,
-    border: "1px solid var(--ui-stroke-secondary, rgba(125,125,125,0.15))",
-    backgroundColor: "var(--ui-surface-subtle, rgba(125,125,125,0.04))",
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-  },
-  headerTitle: {
-    fontSize: 11,
-    fontWeight: 600,
-    textTransform: "uppercase",
-    letterSpacing: "0.04em",
-    color: "var(--ui-text-tertiary, var(--muted-foreground))",
-  },
-  headerStatus: {
-    fontSize: 12,
-    fontWeight: 600,
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    color: "var(--foreground)",
-  },
-  hint: {
-    fontSize: 11,
-    color: "var(--ui-text-tertiary, var(--muted-foreground))",
-  },
-  list: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-  },
-  row: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "8px 10px",
-    borderRadius: 8,
-    border: "1px solid transparent",
-    transition: "background-color 0.12s ease, border-color 0.12s ease",
-  },
-  rowActive: {
-    backgroundColor: "var(--ui-surface-selected, rgba(0, 100, 255, 0.08))",
-    borderColor: "var(--ui-stroke-active, rgba(0, 100, 255, 0.25))",
-  },
-  rowHover: {
-    backgroundColor: "var(--ui-surface-hover, rgba(125, 125, 125, 0.07))",
-  },
-  keyInfo: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 2,
-    minWidth: 0,
-    flex: 1,
-  },
-  keyName: {
-    fontSize: 12,
-    fontWeight: 600,
-    color: "var(--foreground)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  keySub: {
-    fontSize: 11,
-    color: "var(--ui-text-tertiary, var(--muted-foreground))",
-    fontFamily: "var(--font-mono, monospace)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  addBox: {
-    padding: 10,
-    borderRadius: 8,
-    border: "1px solid var(--ui-stroke-secondary, rgba(125,125,125,0.18))",
-    backgroundColor: "var(--card)",
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-  },
-  actions: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-  },
-};
+const getActiveSessionIdentity = () => ({
+  runtimeId: host.state.focusedSessionId.get(),
+  storedId: host.state.focusedStoredSessionId.get(),
+  owner: host.state.focusedSessionOwner.get(),
+});
+
+const identityKey = (identity) =>
+  JSON.stringify([identity.owner?.connectionId, identity.owner?.profile, identity.runtimeId, identity.storedId]);
+
+const sameSessionIdentity = (left, right) =>
+  left.runtimeId === right.runtimeId &&
+  left.storedId === right.storedId &&
+  left.owner?.connectionId === right.owner?.connectionId &&
+  left.owner?.profile === right.owner?.profile;
+
+const scopeMatches = (identity) => Boolean(
+  identity.owner &&
+  identity.owner.connectionId === host.state.connectionId.get() &&
+  identity.owner.profile === host.state.profile.get()
+);
 
 function messageOf(error) {
   if (error instanceof Error && error.message) return error.message;
@@ -169,6 +125,16 @@ function sessionMapFrom(value) {
   return sessions && typeof sessions === "object" ? sessions : {};
 }
 
+function sessionLineageFrom(value) {
+  const lineage = unwrap(value)?.lineage;
+  return lineage && typeof lineage === "object" ? lineage : {};
+}
+
+function hintFromMasked(masked) {
+  if (typeof masked !== "string" || !masked.includes("...") || masked.length < 11) return null;
+  return `${masked.slice(0, 4)}...${masked.slice(-4)}`;
+}
+
 async function request(ctx, path, options) {
   try {
     return await ctx.rest(path, options);
@@ -177,231 +143,248 @@ async function request(ctx, path, options) {
   }
 }
 
-// Background polling is only a safety net: session.info events push model
-// changes and every key mutation here invalidates its queries. Poll slowly,
-// from one mounted view only (each observer runs its own timer), and refetch
-// when the window regains focus so another window's changes still appear.
-const SAFETY_POLL_MS = 60_000;
+export function resolveSessionKeyState({ ownerMatchesPluginScope, runtimeSessionId, info, entries, selectedSlug, pending, credentialsLoaded }) {
+  const labelFor = (slug) => entries.find((entry) => entry.slug === slug)?.label ?? slug;
+  const missing = Boolean(selectedSlug && credentialsLoaded && !entries.some((entry) => entry.slug === selectedSlug));
+  const selectedLabel = selectedSlug ? labelFor(selectedSlug) : null;
 
-function useKeyState(ctx, { poll = true } = {}) {
+  const provider = typeof info?.provider === "string" ? info.provider.trim() : "";
+  const hint = typeof info?.credential_hint === "string" && info.credential_hint && info.credential_hint !== "***"
+    ? info.credential_hint
+    : null;
+
+  let liveSlug = null;
+  let inactive = false;
+  if (provider === PROVIDER) {
+    liveSlug = DEFAULT_SLUG;
+  } else if (provider.startsWith(CLIENT_PROVIDER_PREFIX)) {
+    liveSlug = provider.slice(CLIENT_PROVIDER_PREFIX.length) || null;
+  } else if (provider === "custom") {
+    if (hint) {
+      const matched = entries.filter((entry) => hintFromMasked(entry.masked) === hint);
+      if (matched.length === 1) liveSlug = matched[0].slug;
+    }
+  } else if (provider) {
+    inactive = true;
+  }
+
+  const activeEntry = liveSlug ? entries.find((entry) => entry.slug === liveSlug) : null;
+  const expectedHint = activeEntry ? hintFromMasked(activeEntry.masked) : null;
+  const hintMismatch = Boolean(hint && expectedHint && hint !== expectedHint);
+  const hintMismatchIsDefault = hintMismatch && liveSlug === DEFAULT_SLUG;
+  const verified = Boolean(hint && expectedHint && hint === expectedHint);
+  const drifted = Boolean(selectedSlug && !missing && liveSlug && liveSlug !== selectedSlug);
+  const liveLabel = liveSlug ? labelFor(liveSlug) : null;
+  const activeSlug = liveSlug;
+
+  let tone = "muted";
+  let statusLabel = "Status unknown";
+  let chipLabel = "Bonzai";
+
+  if (!ownerMatchesPluginScope) {
+    statusLabel = "Open the owning profile";
+    chipLabel = "Switch profile";
+  } else if (!runtimeSessionId) {
+    statusLabel = "Open a chat";
+    chipLabel = "No chat";
+  } else if (pending) {
+    tone = "warn";
+    statusLabel = `Pending · ${pending.label}`;
+    chipLabel = `Pending · ${pending.label}`;
+  } else if (inactive) {
+    tone = selectedSlug && !missing ? "warn" : "muted";
+    statusLabel = selectedLabel && !missing ? `Inactive · set to ${selectedLabel}` : "Inactive";
+    chipLabel = "Inactive";
+  } else if (hintMismatch) {
+    tone = hintMismatchIsDefault ? "warn" : "bad";
+    statusLabel = hintMismatchIsDefault ? `${liveLabel} · override key` : `${liveLabel} · key mismatch`;
+    chipLabel = `${liveLabel} (!)`;
+  } else if (drifted) {
+    tone = "warn";
+    statusLabel = `${liveLabel} · drifted from ${selectedLabel}`;
+    chipLabel = `${liveLabel} (!)`;
+  } else if (missing) {
+    tone = "warn";
+    statusLabel = "Key removed";
+    chipLabel = "Key removed";
+  } else if (liveSlug) {
+    tone = "good";
+    statusLabel = liveLabel;
+    chipLabel = liveLabel;
+  } else if (selectedLabel) {
+    statusLabel = `Selected · ${selectedLabel}`;
+    chipLabel = selectedLabel;
+  } else if (info) {
+    statusLabel = "Key unverified";
+    chipLabel = "Unverified";
+  }
+
+  return {
+    activeSlug,
+    activeLabel: statusLabel,
+    chipLabel,
+    tone,
+    selectedSlug,
+    selectedLabel,
+    inactive,
+    missing,
+    drifted,
+    hintMismatch,
+    hintMismatchIsDefault,
+    verified,
+    pendingSlug: pending?.slug ?? null,
+  };
+}
+
+function useKeyState(ctx, { poll = false } = {}) {
   const runtimeSessionId = useValue(host.state.focusedSessionId);
   const storedSessionId = useValue(host.state.focusedStoredSessionId);
   const sessionOwner = useValue(host.state.focusedSessionOwner);
   const profile = useValue(host.state.profile);
   const connectionId = useValue(host.state.connectionId);
+  const epoch = typeof useGatewayActivationEpoch === "function" ? useGatewayActivationEpoch() : currentEpoch();
   const ownerMatchesPluginScope = Boolean(
     sessionOwner && connectionId && sessionOwner.connectionId === connectionId && sessionOwner.profile === profile
   );
   const scopeKey = [connectionId ?? null, profile ?? null];
+  const client = useQueryClient();
+
   const credentials = useQuery({
     queryKey: [...QUERY_KEY, ...scopeKey],
     queryFn: () => request(ctx, "/credentials"),
+    refetchInterval: poll ? SAFETY_REFETCH_MS : false,
+    refetchOnWindowFocus: true,
+    staleTime: 30_000,
   });
   const sessions = useQuery({
     queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey],
     queryFn: () => request(ctx, "/sessions"),
-    refetchInterval: poll ? SAFETY_POLL_MS : false,
+    refetchInterval: poll ? SAFETY_REFETCH_MS : false,
     refetchOnWindowFocus: true,
-    refetchOnMount: poll ? true : "always",
+    staleTime: 30_000,
     enabled: ownerMatchesPluginScope,
   });
+
   const entries = useMemo(() => credentialsFrom(credentials.data), [credentials.data]);
+  const sessionMap = useMemo(() => sessionMapFrom(sessions.data), [sessions.data]);
+  const sessionLineage = useMemo(() => sessionLineageFrom(sessions.data), [sessions.data]);
   const identity = { runtimeId: runtimeSessionId, storedId: storedSessionId, owner: sessionOwner };
   const key = identityKey(identity);
   const pending = useValue(pendingSelections)[key];
-  const infoKey = [...INFO_QUERY_KEY, ...scopeKey, runtimeSessionId, storedSessionId];
-  const client = useQueryClient();
+  const infoKey = [...INFO_QUERY_KEY, ...scopeKey, epoch, runtimeSessionId, storedSessionId];
+
   const infoQuery = useQuery({
     queryKey: infoKey,
     enabled: ownerMatchesPluginScope && Boolean(runtimeSessionId),
-    refetchInterval: poll ? SAFETY_POLL_MS : false,
     refetchOnWindowFocus: true,
-    refetchOnMount: poll ? true : "always",
+    staleTime: 15_000,
+    // A focus change mid-request is not transient; retrying only repeats the round trips.
+    retry: false,
     queryFn: async () => {
+      const startEpoch = currentEpoch();
       const route = await requestOwnerRoute(sessionOwner, identity);
-      if (!scopeMatches(identity) || !sameSessionIdentity(identity, getActiveSessionIdentity())) throw new Error("The focused chat changed.");
+      if (startEpoch !== currentEpoch() || !scopeMatches(identity) || !sameSessionIdentity(identity, getActiveSessionIdentity())) {
+        throw new Error("The focused chat changed.");
+      }
       const info = unwrap(await host.requestProfile(route, "session.info", { session_id: runtimeSessionId }));
-      if (info?.stored_session_id && info.stored_session_id !== storedSessionId) throw new Error("Session info belongs to another stored chat.");
+      if (startEpoch !== currentEpoch()) throw new Error("The gateway reloaded.");
+      if (!(await confirmSameStoredChat(ctx, info?.stored_session_id, storedSessionId, sessionLineage))) {
+        throw new Error("Session info belongs to another stored chat.");
+      }
       return info;
     },
   });
+
+  // After auto-compression the focused tip is new to the lineage map; fetch it once
+  // instead of waiting for the safety net (drift detection would be off meanwhile).
+  const knownStored = !storedSessionId || storedSessionId in sessionMap || storedSessionId in sessionLineage;
+  const lineageProbed = useRef(new Set());
   useEffect(() => {
-    if (!ownerMatchesPluginScope || !runtimeSessionId) return;
-    const listen = ctx.onEvent?.bind(ctx) ?? host.onEvent;
-    return listen("session.info", (event) => {
-      if (event.session_id !== runtimeSessionId ||
+    if (!ownerMatchesPluginScope || !sessions.isSuccess || knownStored) return;
+    const probeKey = `${connectionId}|${profile}|${storedSessionId}`;
+    if (lineageProbed.current.has(probeKey)) return; // unbound chats: one probe, not one per focus
+    lineageProbed.current.add(probeKey);
+    client.invalidateQueries({ queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey] });
+  }, [storedSessionId, ownerMatchesPluginScope, sessions.isSuccess, knownStored]);
+
+  useEffect(() => {
+    if (ownerMatchesPluginScope) sessionLineageAtom.set(sessionLineage);
+  }, [ownerMatchesPluginScope, sessionLineage]);
+
+  useEffect(() => {
+    const invalidateScope = () => {
+      client.invalidateQueries({ queryKey: [...QUERY_KEY, ...scopeKey] });
+      client.invalidateQueries({ queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey] });
+      client.invalidateQueries({ queryKey: [...INFO_QUERY_KEY, ...scopeKey] });
+    };
+    const unsubChanged = host.onEvent(CHANGED_EVENT, () => {
+      client.invalidateQueries({ queryKey: [...QUERY_KEY, ...scopeKey] });
+      client.invalidateQueries({ queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey] });
+    });
+    const unsubReady = host.onEvent("gateway.ready", invalidateScope);
+    let unsubInfo;
+    if (ownerMatchesPluginScope && runtimeSessionId) {
+      unsubInfo = host.onEvent("session.info", (event) => {
+        if (
+          event.session_id !== runtimeSessionId ||
           (event.connectionId ?? host.state.connectionId.get()) !== sessionOwner.connectionId ||
           (event.profile ?? event.payload?.profile_name) !== sessionOwner.profile ||
-          !scopeMatches(identity) || !sameSessionIdentity(identity, getActiveSessionIdentity())) return;
-      // Partial session.info events contain queue/cwd changes, not a route projection.
-      if (typeof event.payload?.model !== "string" ||
-          (event.payload.stored_session_id && event.payload.stored_session_id !== storedSessionId)) return;
-      client.setQueryData(infoKey, event.payload);
-      // No alias identity in this schema: running/model changes cannot settle a
-      // deferred credential selection. Keep it pending instead of guessing.
-    });
-  }, [key, ownerMatchesPluginScope]);
-  const info = unwrap(infoQuery.data);
-  const selectedSlug = ownerMatchesPluginScope && storedSessionId ? sessionMapFrom(sessions.data)[storedSessionId] : null;
-  const missing = Boolean(selectedSlug && credentials.isSuccess && !entries.some(entry => entry.slug === selectedSlug));
-  // Hermes 0.23.2 reports model/provider (and sometimes a masked credential hint),
-  // not a credential alias/opaque ID. Never infer a billed client from /sessions.
-  const inactive = info?.provider && !["bonzai", "custom"].includes(info.provider) &&
-    !entries.some(entry => info.provider === `custom:bonzai-key-${entry.slug}`);
-  const activeSlug = null;
-  const selectedLabel = selectedSlug ? entries.find(entry => entry.slug === selectedSlug)?.label ?? selectedSlug : null;
-  const activeLabel = !ownerMatchesPluginScope ? "Open the owning profile"
-    : !runtimeSessionId ? "Open a chat"
-    : pending ? `Pending · ${pending.label}`
-    : inactive ? "Inactive"
-    : selectedLabel ? `Selected · ${selectedLabel}`
-    : info ? "Key unverified" : "Status unknown";
-  return { storedSessionId, sessionOwner, ownerMatchesPluginScope, profile, connectionId, credentials, entries, activeSlug, activeLabel, selectedLabel, missing };
-}
+          !scopeMatches(identity) ||
+          !sameSessionIdentity(identity, getActiveSessionIdentity())
+        ) return;
+        // Partial session.info frames (queue/cwd) omit model; ignore them.
+        if (
+          typeof event.payload?.model !== "string" ||
+          !sameStoredChat(event.payload.stored_session_id, storedSessionId, sessionLineage)
+        ) return;
+        client.setQueryData(infoKey, event.payload);
+      });
+    }
+    return () => {
+      unsubChanged?.();
+      unsubReady?.();
+      unsubInfo?.();
+    };
+  }, [key, ownerMatchesPluginScope, connectionId, profile, epoch]);
 
-export function BonzaiStatusLabel({ ctx }) {
-  const { activeLabel, missing } = useKeyState(ctx);
-  return jsxs("span", {
-    style: { display: "inline-flex", alignItems: "center", gap: 5 },
-    children: [
-      jsx(StatusDot, { tone: missing ? "warn" : "muted" }),
-      `Bonzai · ${activeLabel}`,
-    ],
-  });
-}
-
-function KeyRow({ ctx, entry, active, busy, allowed, scope, onSelect, onRemoved }) {
-  const [hover, setHover] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [label, setLabel] = useState(entry.label);
-  const [working, setWorking] = useState(false);
-  const guard = () => scopeMatches(getActiveSessionIdentity()) &&
-    host.state.connectionId.get() === scope.connectionId && host.state.profile.get() === scope.profile;
-  const selectable = allowed && !active && !busy && !working && entry.configured;
-  useEffect(() => { setConfirmRemove(false); setRenaming(false); setLabel(entry.label); }, [scope.connectionId, scope.profile, allowed, entry.label]);
-  const maintain = async (path, options) => {
-    if (!guard()) return;
-    setWorking(true);
-    try {
-      const result = unwrap(await request(ctx, path, options));
-      if (!guard()) return;
-      if (options.method === "PATCH") {
-        setRenaming(false);
-        await onRemoved();
-        host.notify({ kind: "success", message: "Client name updated." });
-      } else {
-        host.notify({ kind: result?.ok ? "success" : "error", message: result?.ok ? `Key test passed for ${entry.label}.` : `Key test failed: ${result?.message || result?.error || "The key was not accepted."}` });
+  useEffect(() => {
+    // sessionMap is keyed to the current (connection, profile), so it is always this
+    // profile's bindings (or empty). Focusing a foreign-profile chat must not wipe them.
+    const labels = new Map(entries.map((entry) => [entry.slug, entry.label]));
+    const next = {};
+    for (const [sid, slug] of Object.entries(sessionMap)) {
+      if (slug && slug !== DEFAULT_SLUG) {
+        next[sid] = labels.get(slug) ?? slug;
       }
-    } catch (error) { host.notify({ kind: "error", message: messageOf(error) }); }
-    finally { setWorking(false); }
-  };
-  const detail = entry.masked ?? "No key stored";
-
-  const remove = async () => {
-    if (!guard()) return;
-    if (Object.values(pendingSelections.get()).some(selection => selection.slug === entry.slug && selection.connectionId === scope.connectionId && selection.profile === scope.profile)) {
-      host.notify({ kind: "warning", message: "This key has an unverified pending switch. Do not remove it until its chats have switched to another key." });
-      setConfirmRemove(false);
-      return;
     }
-    if (active) {
-      setConfirmRemove(false);
-      host.notify({ kind: "warning", message: `Select another key in this chat before removing “${entry.label}”.` });
-      return;
-    }
-    try {
-      await request(ctx, `/credentials/${encodeURIComponent(entry.slug)}`, { method: "DELETE" });
-      setConfirmRemove(false);
-      await onRemoved();
-      host.notify({ kind: "success", message: `Removed “${entry.label}”` });
-    } catch (err) {
-      host.notify({ kind: "error", message: `Could not remove key: ${messageOf(err)}` });
-    }
-  };
+    sessionBadgeMap.set(next);
+  }, [entries, sessionMap]);
 
-  return jsxs("div", {
-    style: { ...styles.row, ...(active ? styles.rowActive : hover && selectable ? styles.rowHover : {}) },
-    onMouseEnter: () => setHover(true),
-    onMouseLeave: () => setHover(false),
-    children: [
-      jsxs("div", {
-        style: { display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 0, cursor: selectable ? "pointer" : "default" },
-
-        children: [
-          jsx(StatusDot, { tone: active ? "good" : entry.configured ? "muted" : "warn" }),
-          jsxs("div", {
-            style: styles.keyInfo,
-            children: [
-              jsx("span", { style: styles.keyName, children: entry.label }),
-              jsx("span", { style: styles.keySub, children: detail }),
-            ],
-          }),
-        ],
-      }),
-      jsxs("div", {
-        style: styles.actions,
-        onClick: (e) => e.stopPropagation(),
-        onPointerDown: (e) => e.stopPropagation(),
-        children: [
-          active
-            ? jsx(Badge, { variant: "default", children: "Active in chat" })
-            : jsx(Button, {
-                size: "xs",
-                variant: "ghost",
-                disabled: !selectable,
-                onClick: () => { if (guard()) return onSelect(entry); },
-                "aria-label": `Use ${entry.label}`,
-                children: "Use",
-              }),
-          jsx(Button, { size: "xs", variant: "ghost", disabled: !allowed || busy || working || !entry.configured, "aria-label": `Test ${entry.label}`, onClick: () => maintain("/credentials/test-stored", { method: "POST", body: { id: entry.slug } }), children: "Test" }),
-          entry.renameable ? jsx(Button, { size: "xs", variant: "ghost", disabled: !allowed || busy || working, "aria-label": `Rename ${entry.label}`, onClick: () => { if (guard()) setRenaming(true); }, children: "Rename" }) : null,
-          entry.removable && !active
-            ? jsx(Button, {
-                size: "xs",
-                variant: "ghost",
-                disabled: !allowed || busy || working,
-                "aria-label": `Remove ${entry.label}`,
-                onClick: () => { if (guard()) setConfirmRemove(true); },
-                children: "✕",
-              })
-            : null,
-        ],
-      }),
-      renaming ? jsxs("div", { children: [
-        jsx(Input, { "aria-label": `Client name for ${entry.label}`, value: label, onChange: e => setLabel(e.target.value) }),
-        jsx(Button, { size: "xs", disabled: !allowed || working || !label.trim(), onClick: () => maintain(`/credentials/${encodeURIComponent(entry.slug)}`, { method: "PATCH", body: { label: label.trim() } }), children: "Save name" }),
-        jsx(Button, { size: "xs", onClick: () => setRenaming(false), children: "Cancel rename" }),
-      ] }) : null,
-      jsx(ConfirmDialog, {
-        confirmLabel: "Remove",
-        description: `Remove “${entry.label}”? Its key is deleted from this Hermes profile. Removal is blocked while any chat has this key selected.`,
-        destructive: true,
-        onClose: () => setConfirmRemove(false),
-        onConfirm: remove,
-        open: confirmRemove,
-        title: "Remove client key?",
-      }),
-    ],
+  const info = unwrap(infoQuery.data);
+  const canonicalStoredId = storedSessionId ? (sessionLineage[storedSessionId] ?? storedSessionId) : null;
+  const selectedSlug = ownerMatchesPluginScope && canonicalStoredId ? sessionMap[canonicalStoredId] ?? null : null;
+  const resolved = resolveSessionKeyState({
+    ownerMatchesPluginScope,
+    runtimeSessionId,
+    info,
+    entries,
+    selectedSlug,
+    pending,
+    credentialsLoaded: credentials.isSuccess,
   });
+
+  return {
+    storedSessionId,
+    sessionOwner,
+    ownerMatchesPluginScope,
+    profile,
+    connectionId,
+    credentials,
+    entries,
+    sessionMap,
+    ...resolved,
+  };
 }
-
-const scopeMatches = (identity) => Boolean(
-  identity.owner && identity.owner.connectionId === host.state.connectionId.get() &&
-  identity.owner.profile === host.state.profile.get()
-);
-
-const getActiveSessionIdentity = () => ({
-  runtimeId: host.state.focusedSessionId.get(),
-  storedId: host.state.focusedStoredSessionId.get(),
-  owner: host.state.focusedSessionOwner.get(),
-});
-
-const sameSessionIdentity = (left, right) =>
-  left.runtimeId === right.runtimeId &&
-  left.storedId === right.storedId &&
-  left.owner?.connectionId === right.owner?.connectionId &&
-  left.owner?.profile === right.owner?.profile;
 
 async function requestOwnerRoute(owner, identity) {
   if (!owner || typeof host.profileRoutes !== "function" || typeof host.requestProfile !== "function") {
@@ -416,8 +399,8 @@ async function requestOwnerRoute(owner, identity) {
     }
     throw err;
   }
-  const matches = (Array.isArray(routes) ? routes : []).filter((route) =>
-    route?.connectionId === owner.connectionId && route?.targetProfile === owner.profile
+  const matches = (Array.isArray(routes) ? routes : []).filter(
+    (route) => route?.connectionId === owner.connectionId && route?.targetProfile === owner.profile
   );
   if (matches.length !== 1) throw new Error("The focused chat owner route is missing or ambiguous.");
   return matches[0];
@@ -425,7 +408,13 @@ async function requestOwnerRoute(owner, identity) {
 
 async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmation, confirmToken, confirmedPayload) {
   const initialIdentity = expectedIdentity ?? getActiveSessionIdentity();
-  if (!scopeMatches(initialIdentity) || !sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) {
+  const epoch = currentEpoch();
+  const stillSameContext = () =>
+    epoch === currentEpoch() &&
+    scopeMatches(initialIdentity) &&
+    sameSessionIdentity(initialIdentity, getActiveSessionIdentity());
+
+  if (!stillSameContext()) {
     host.notify({ kind: "warning", message: "Switch to the profile that owns this chat to manage its keys." });
     return;
   }
@@ -436,21 +425,26 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
   if (focusedBusy()) { waitForIdle(); return; }
   try {
     const route = await requestOwnerRoute(initialIdentity.owner, initialIdentity);
-    if (!scopeMatches(initialIdentity) || !sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) {
+    if (!stillSameContext()) {
       throw new Error("The focused chat or profile changed before the key switch. Try again.");
     }
     if (focusedBusy()) { waitForIdle(); return; }
     let payload = confirmedPayload;
     if (!payload) {
       const info = unwrap(await host.requestProfile(route, "session.info", { session_id: initialIdentity.runtimeId }));
-      if (info?.stored_session_id && info.stored_session_id !== initialIdentity.storedId) throw new Error("Session info belongs to another stored chat.");
-      if (!scopeMatches(initialIdentity) || !sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) throw new Error("The focused chat changed before preparing the key switch.");
+      if (!(await confirmSameStoredChat(ctx, info?.stored_session_id, initialIdentity.storedId))) {
+        throw new Error("Session info belongs to another stored chat.");
+      }
+      if (!stillSameContext()) throw new Error("The focused chat changed before preparing the key switch.");
       payload = unwrap(await request(ctx, `/credentials/${encodeURIComponent(entry.slug)}/route`, {
-        method: "POST", body: { model: typeof info?.model === "string" && info.model ? info.model : null },
+        method: "POST",
+        body: { model: typeof info?.model === "string" && info.model ? info.model : null },
       }))?.payload;
-      if (!payload?.model || !payload?.provider) throw new Error("This backend cannot prepare a model-preserving key switch.");
+      if (!payload?.model || !payload?.provider) {
+        throw new Error("This backend cannot prepare a model-preserving key switch.");
+      }
     }
-    if (!scopeMatches(initialIdentity) || !sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) throw new Error("The focused chat changed before the key switch.");
+    if (!stillSameContext()) throw new Error("The focused chat changed before the key switch.");
     if (focusedBusy()) { waitForIdle(); return; }
     const result = unwrap(await host.requestProfile(route, "session.model", {
       session_id: initialIdentity.runtimeId,
@@ -459,7 +453,13 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
     }));
     if (result?.confirm_required) {
       if (onConfirmation && typeof result.confirm === "string") {
-        onConfirmation({ entry, payload, identity: initialIdentity, token: result.confirm, message: result.confirm_message || result.warning || "Confirm this model switch." });
+        onConfirmation({
+          entry,
+          payload,
+          identity: initialIdentity,
+          token: result.confirm,
+          message: result.confirm_message || result.warning || "Confirm this model switch.",
+        });
       } else {
         host.notify({ kind: "warning", message: result.confirm_message || result.warning || "Confirm this model in the chat first." });
       }
@@ -468,54 +468,258 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
     if (!sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) {
       throw new Error("The focused chat changed during the key switch. The selection was not recorded.");
     }
-    if (!scopeMatches(initialIdentity)) throw new Error("The profile changed during the key switch.");
+    if (epoch !== currentEpoch() || !scopeMatches(initialIdentity)) {
+      throw new Error("The profile changed during the key switch.");
+    }
     if (result?.deferred) {
-      storePending(ctx, { ...pendingSelections.get(), [identityKey(initialIdentity)]: { slug: entry.slug, label: entry.label, deferred: true, connectionId: initialIdentity.owner.connectionId, profile: initialIdentity.owner.profile } });
-    } else {
-      await request(ctx, `/sessions/${encodeURIComponent(initialIdentity.storedId)}`, {
-        method: "POST",
-        body: { slug: entry.slug },
+      storePending(ctx, {
+        ...pendingSelections.get(),
+        [identityKey(initialIdentity)]: {
+          slug: entry.slug,
+          label: entry.label,
+          deferred: true,
+          connectionId: initialIdentity.owner.connectionId,
+          profile: initialIdentity.owner.profile,
+        },
       });
+      host.notify({
+        kind: "info",
+        message: `Hermes deferred ${entry.label}. Wait until idle, then select a key again to settle the switch.`,
+      });
+    } else {
+      // The route switch succeeded, so any earlier deferred marker for this chat is settled.
       const next = { ...pendingSelections.get() };
       delete next[identityKey(initialIdentity)];
       storePending(ctx, next);
+      try {
+        await request(ctx, `/sessions/${encodeURIComponent(initialIdentity.storedId)}`, {
+          method: "POST",
+          body: { slug: entry.slug },
+        });
+      } catch (recordErr) {
+        host.notify({
+          kind: "warning",
+          message: `Switched chat to ${entry.label}, but could not save the session label: ${messageOf(recordErr)}`,
+        });
+        return;
+      }
+      host.notify({ kind: "success", message: `Chat switched to ${entry.label}.` });
     }
-    host.notify({
-      kind: "info",
-      message: result?.deferred
-        ? `Hermes unexpectedly deferred ${entry.label}. Wait until idle, then select a key again to resolve this unverified pending switch.`
-        : `Key switch accepted; the active billing key is not verified by this Hermes version.`,
-    });
   } catch (err) {
     host.notify({ kind: "error", message: `Could not switch key: ${messageOf(err)}` });
   }
 }
 
-function Manager({ ctx }) {
-  const queryClient = useQueryClient();
-  // The status chip is always mounted and owns the safety poll; the manager
-  // shares its query cache and refetches on mount, focus and its own writes.
-  const { storedSessionId, sessionOwner, ownerMatchesPluginScope, profile, connectionId, credentials, entries, activeSlug, activeLabel, selectedLabel, missing } = useKeyState(ctx, { poll: false });
-  const scopedQueryKey = (prefix) => [...prefix, connectionId ?? null, profile ?? null];
-  const activeIdentity = () => ({
-    runtimeId: host.state.focusedSessionId.get(),
-    storedId: host.state.focusedStoredSessionId.get(),
-    owner: host.state.focusedSessionOwner.get(),
-  });
-  const sameIdentity = (left, right) =>
-    left.runtimeId === right.runtimeId &&
-    left.storedId === right.storedId &&
-    left.owner?.connectionId === right.owner?.connectionId &&
-    left.owner?.profile === right.owner?.profile;
+function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scope, onSelect, onChanged }) {
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [label, setLabel] = useState(entry.label);
+  const [working, setWorking] = useState(false);
 
+  const guard = () =>
+    scopeMatches(getActiveSessionIdentity()) &&
+    host.state.connectionId.get() === scope.connectionId &&
+    host.state.profile.get() === scope.profile;
+
+  useEffect(() => {
+    setConfirmRemove(false);
+    setRenaming(false);
+    setLabel(entry.label);
+  }, [scope.connectionId, scope.profile, allowed, entry.label]);
+
+  const maintain = async (path, options) => {
+    const epoch = currentEpoch();
+    if (!guard()) return;
+    setWorking(true);
+    try {
+      const result = unwrap(await request(ctx, path, options));
+      if (epoch !== currentEpoch() || !guard()) return;
+      if (options.method === "PATCH") {
+        setRenaming(false);
+        await onChanged();
+        host.notify({ kind: "success", message: "Client name updated." });
+      } else {
+        host.notify({
+          kind: result?.ok ? "success" : "error",
+          message: result?.ok
+            ? `Key test passed for ${entry.label}.`
+            : `Key test failed: ${result?.message || result?.error || "The key was not accepted."}`,
+        });
+      }
+    } catch (error) {
+      host.notify({ kind: "error", message: messageOf(error) });
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const remove = async () => {
+    const epoch = currentEpoch();
+    if (!guard()) return;
+    if (
+      Object.values(pendingSelections.get()).some(
+        (selection) =>
+          selection.slug === entry.slug &&
+          selection.connectionId === scope.connectionId &&
+          selection.profile === scope.profile
+      )
+    ) {
+      host.notify({
+        kind: "warning",
+        message: "This key has an unverified pending switch. Do not remove it until its chats have switched to another key.",
+      });
+      setConfirmRemove(false);
+      return;
+    }
+    if (active) {
+      setConfirmRemove(false);
+      host.notify({ kind: "warning", message: `Select another key in this chat before removing “${entry.label}”.` });
+      return;
+    }
+    try {
+      await request(ctx, `/credentials/${encodeURIComponent(entry.slug)}`, { method: "DELETE" });
+      if (epoch !== currentEpoch()) return;
+      setConfirmRemove(false);
+      await onChanged();
+      host.notify({ kind: "success", message: `Removed “${entry.label}”` });
+    } catch (err) {
+      host.notify({ kind: "error", message: `Could not remove key: ${messageOf(err)}` });
+    }
+  };
+
+  const menuItems = [
+    { label: "Test key", icon: "pulse", disabled: !allowed || busy || working || !entry.configured,
+      onSelect: () => maintain("/credentials/test-stored", { method: "POST", body: { id: entry.slug } }) },
+    ...(entry.renameable
+      ? [{ label: "Rename", icon: "edit", disabled: !allowed || busy || working, onSelect: () => { if (guard()) setRenaming(true); } }]
+      : []),
+    ...(entry.removable
+      ? [{ label: "Remove", icon: "trash", tone: "danger", disabled: !allowed || busy || working,
+          onSelect: () => { if (guard()) setConfirmRemove(true); } }]
+      : []),
+  ];
+  const sharedWith = entry.same_key_as?.label;
+  const pills = [
+    entry.kind === "default" ? jsx(PanelPill, { tone: "muted", children: "Personal" }, "personal") : null,
+    // PanelPill capitalizes every word, so pills carry short generic words; the name lives in the tooltip/notice.
+    sharedWith ? jsx("span", { title: `Same key as ${sharedWith}`, children: jsx(PanelPill, { tone: "warn", children: "Shared key" }) }, "shared") : null,
+    !entry.configured ? jsx(PanelPill, { tone: "warn", children: "No key" }, "nokey") : null,
+    pendingHere ? jsx(PanelPill, { tone: "warn", children: "Pending" }, "pending") : null,
+    active ? jsx(PanelPill, { tone: "good", children: verified ? "In use · verified" : "In use" }, "inuse") : null,
+  ].filter(Boolean);
+
+  return jsxs("div", {
+    "data-key-row": entry.slug,
+    "data-active": active ? "true" : undefined,
+    className: "relative",
+    children: [
+      // Full-height accent stripe on the key this chat uses (the list is the status).
+      active
+        ? jsx("span", { "aria-hidden": "true", className: "pointer-events-none absolute inset-y-0 left-0 z-10 w-0.5 rounded-full bg-primary" })
+        : null,
+      // Same parts and tokens as Hermes' PanelListRow (RowButton + PanelRowMenu, row-hover,
+      // --ui-row-active-background), with room for a second line: the masked key.
+      jsxs("div", {
+        className: [
+          "group/row row-hover relative flex w-full items-center rounded-md text-[0.78rem] hover:text-foreground",
+          active ? "bg-(--ui-row-active-background) text-foreground" : "text-(--ui-text-secondary)",
+        ].join(" "),
+        children: [
+          jsxs(RowButton, {
+            "aria-current": active || undefined,
+            "aria-label": active ? `${entry.label} (in use)` : `Use ${entry.label}`,
+            // Busy chats stay clickable so the switch guard explains why ("Wait until idle").
+            disabled: !active && (!allowed || working || !entry.configured),
+            className: "flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2.5 pr-1 text-left",
+            onClick: () => { if (!active && guard()) onSelect(entry); },
+            children: [
+              jsx(StatusDot, { tone: active ? "good" : entry.configured ? "muted" : "warn" }),
+              jsxs("span", {
+                className: "flex min-w-0 flex-1 flex-col leading-tight",
+                children: [
+                  jsx("span", { className: "truncate font-medium text-foreground/85", children: entry.label }),
+                  jsx("span", { className: "truncate font-mono text-[10px] text-(--ui-text-tertiary)", children: entry.masked ?? "No key stored" }),
+                ],
+              }),
+            ],
+          }),
+          pills.length ? jsx("span", { className: "flex shrink-0 items-center gap-1 pr-1", children: pills }) : null,
+          jsx("div", { className: "shrink-0 pr-1", children: jsx(PanelRowMenu, { items: menuItems, label: `Actions for ${entry.label}` }) }),
+        ],
+      }),
+      renaming
+        ? jsxs("div", {
+            className: "flex items-center gap-1.5 px-2 pb-1.5 pt-1",
+            children: [
+              jsx(Input, {
+                "aria-label": `Client name for ${entry.label}`,
+                value: label,
+                onChange: (e) => setLabel(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === "Escape") { e.stopPropagation(); setRenaming(false); }
+                  if (e.key !== "Enter" || e.nativeEvent?.isComposing) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (allowed && !working && label.trim()) {
+                    maintain(`/credentials/${encodeURIComponent(entry.slug)}`, { method: "PATCH", body: { label: label.trim() } });
+                  }
+                },
+              }),
+              jsx(Button, { type: "button",
+                size: "xs",
+                disabled: !allowed || working || !label.trim(),
+                onClick: () => maintain(`/credentials/${encodeURIComponent(entry.slug)}`, { method: "PATCH", body: { label: label.trim() } }),
+                children: "Save name",
+              }),
+              jsx(Button, { type: "button", size: "xs", variant: "ghost", onClick: () => setRenaming(false), children: "Cancel rename" }),
+            ],
+          })
+        : null,
+      jsx(ConfirmDialog, {
+        confirmLabel: "Remove",
+        description: `Remove “${entry.label}”? Its key is deleted from this Hermes profile. Removal is blocked while any chat has this key selected.`,
+        destructive: true,
+        onClose: () => setConfirmRemove(false),
+        onConfirm: remove,
+        open: confirmRemove,
+        title: "Remove client key?",
+      }),
+    ],
+  });
+}
+
+function Manager({ ctx, onSwitched, maxHeight = null }) {
+  const queryClient = useQueryClient();
+  const {
+    ownerMatchesPluginScope,
+    profile,
+    connectionId,
+    credentials,
+    entries,
+    activeSlug,
+    activeLabel,
+    tone,
+    selectedSlug,
+    selectedLabel,
+    drifted,
+    hintMismatch,
+    hintMismatchIsDefault,
+    missing,
+    verified,
+    pendingSlug,
+    inactive,
+  } = useKeyState(ctx, { poll: false });
+
+  const scopedQueryKey = (prefix) => [...prefix, connectionId ?? null, profile ?? null];
   const [adding, setAdding] = useState(false);
   const [newLabel, setNewLabel] = useState("");
   const [newKey, setNewKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState(null);
   const confirmationSessionId = useValue(host.state.focusedSessionId);
-  useEffect(() => { setConfirmation(null); }, [confirmationSessionId, connectionId, profile]);
   const chatBusy = useValue(host.state.busy);
+
+  useEffect(() => { setConfirmation(null); }, [confirmationSessionId, connectionId, profile]);
   useEffect(() => {
     setNewKey("");
     setNewLabel("");
@@ -533,6 +737,7 @@ function Manager({ ctx }) {
     setBusy(true);
     try {
       await setKeyForFocusedSession(ctx, entry, identity, setConfirmation, confirmToken, confirmedPayload);
+      onSwitched?.();
     } finally {
       setBusy(false);
       refresh();
@@ -540,7 +745,11 @@ function Manager({ ctx }) {
   };
 
   const addAndUse = async (e) => {
-    e.preventDefault();
+    // The Manager renders inside the chat composer's <form> (portal events still bubble):
+    // never let a key save reach the composer and send the user's draft.
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    const epoch = currentEpoch();
     const initialIdentity = getActiveSessionIdentity();
     if (!scopeMatches(initialIdentity) || host.state.connectionId.get() !== connectionId || host.state.profile.get() !== profile) return;
     if (initialIdentity.runtimeId && focusedBusy()) { waitForIdle(); return; }
@@ -563,24 +772,40 @@ function Manager({ ctx }) {
     } finally {
       setBusy(false);
     }
-    if (created && initialIdentity.runtimeId && scopeMatches(initialIdentity) && sameSessionIdentity(initialIdentity, getActiveSessionIdentity())) {
+    if (
+      created &&
+      epoch === currentEpoch() &&
+      initialIdentity.runtimeId &&
+      scopeMatches(initialIdentity) &&
+      sameSessionIdentity(initialIdentity, getActiveSessionIdentity())
+    ) {
       await switchKey(created, initialIdentity);
     } else if (created) {
       host.notify({ kind: "success", message: `Added client key “${created.label}”` });
     }
   };
 
+  const identity = getActiveSessionIdentity();
+  const rebindEntry = drifted && selectedSlug ? entries.find((entry) => entry.slug === selectedSlug && entry.configured) : null;
+  const activeEntry = activeSlug ? entries.find((entry) => entry.slug === activeSlug) : null;
+  const activeLabelShort = activeEntry?.label ?? activeLabel;
+  // The key in use leads; the rest keep the backend order (personal first, then A–Z).
+  const orderedEntries = activeEntry ? [activeEntry, ...entries.filter((entry) => entry !== activeEntry)] : entries;
+
   return jsx("div", {
     "data-bonzai-key-manager": "true",
     "data-testid": "bonzai-key-manager",
-    "data-runtime-session": activeIdentity().runtimeId || "",
-    "data-stored-session": activeIdentity().storedId || "",
-    "data-owner-connection": activeIdentity().owner?.connectionId || "",
-    style: styles.pane,
-    children: jsx(ScrollArea, {
-      style: { flex: 1, minHeight: 0 },
+    "data-runtime-session": identity.runtimeId || "",
+    "data-stored-session": identity.storedId || "",
+    "data-owner-connection": identity.owner?.connectionId || "",
+    className: "flex h-full min-w-0 select-none flex-col",
+    children: jsx("div", {
+      // Plain overflow container: Radix ScrollArea needs a definite height to scroll,
+      // which would force a tall popover even with two keys.
+      className: "min-h-0 flex-1 overflow-y-auto",
+      style: maxHeight ? { maxHeight: `min(${maxHeight}px, var(--radix-popover-content-available-height, ${maxHeight}px))` } : undefined,
       children: jsxs("div", {
-        style: styles.body,
+        className: "flex flex-col gap-2 p-1.5",
         children: [
           jsx(ConfirmDialog, {
             open: Boolean(confirmation),
@@ -594,70 +819,105 @@ function Manager({ ctx }) {
               if (requested) await switchKey(requested.entry, requested.identity, requested.token, requested.payload);
             },
           }),
-          jsxs("div", {
-            style: styles.headerBox,
-            children: [
-              jsx("span", { style: styles.headerTitle, children: "This Chat" }),
+          // No status block: the highlighted row says which key this chat uses.
+          // A notice appears only when something needs attention, with one action.
+          (() => {
+            // Same tone fills as Hermes' PanelPill (bad / warn).
+            const NOTICE_TONE = { bad: "bg-destructive/10 text-destructive", warn: "bg-amber-500/10 text-amber-600 dark:text-amber-300" };
+            const notice = (tone, text, action) =>
               jsxs("div", {
-                style: styles.headerStatus,
-                children: [jsx(StatusDot, { tone: missing ? "warn" : "muted" }), activeLabel],
-              }),
-              chatBusy ? jsx("span", { style: styles.hint, children: "Wait until this chat is idle before switching client keys." }) : null,
-              selectedLabel ? jsx("span", { style: styles.hint, children: `Selected · ${selectedLabel} (not verified active)` }) : null,
-              jsx("span", { style: styles.hint, children: "Hermes may fall back to another provider. This panel cannot verify the billing credential." }),
-              missing
-                ? jsx("span", { style: styles.hint, children: "This key was removed. Pick another key for this chat." })
-                : !ownerMatchesPluginScope
-                  ? jsx("span", { style: styles.hint, children: "Switch to the profile that owns this chat to manage its keys." })
-                  : null,
-            ],
-          }),
+                role: tone === "bad" ? "alert" : "status",
+                // Text on its own line, action below it: a 320px popover cannot fit both side by side.
+                className: `flex flex-col items-start gap-1.5 rounded-md px-2.5 py-2 text-[11px] leading-4 ${NOTICE_TONE[tone]}`,
+                children: [jsx("span", { children: text }), action ?? null],
+              });
+            if (!ownerMatchesPluginScope) return null;
+            if (drifted && rebindEntry) {
+              return notice("warn", `This chat now runs on ${activeLabelShort}, not ${selectedLabel}.`,
+                jsx(Button, { type: "button", size: "xs", variant: "outline",
+                  disabled: busy || chatBusy, onClick: () => switchKey(rebindEntry),
+                  children: `Switch back to ${selectedLabel}` }));
+            }
+            if (hintMismatch) {
+              return hintMismatchIsDefault
+                ? notice("warn", "Live iO key differs from BONZAI_API_KEY in .env (override key from env or pool).")
+                : notice("bad", "Live credential does not match this key (key mismatch). Pick the key again or start a new chat.");
+            }
+            if (missing) return notice("warn", "The key for this chat was removed. Pick another key.");
+            if (activeEntry?.same_key_as) {
+              return notice("warn", `${activeEntry.label} uses the same key as ${activeEntry.same_key_as.label}, so usage is billed there.`);
+            }
+            if (pendingSlug) {
+              return notice("warn", `Switch to ${entries.find((e) => e.slug === pendingSlug)?.label ?? pendingSlug} is pending. Pick it again when the chat is idle.`);
+            }
+            if (inactive) {
+              return notice("warn", selectedLabel && !missing
+                ? `Inactive: this chat runs on another provider (set to ${selectedLabel}).`
+                : "Inactive: this chat runs on another provider.");
+            }
+            if (chatBusy) return notice("warn", "Wait until this chat is idle before switching keys.");
+            return null;
+          })(),
 
           jsxs("div", {
-            style: { display: "flex", flexDirection: "column", gap: 6 },
+            className: "flex flex-col gap-1",
             children: [
-              jsx("span", { style: styles.headerTitle, children: "Available Keys" }),
-              !ownerMatchesPluginScope || credentials.isLoading
-                ? jsx("div", { style: { padding: 12, display: "flex", justifyContent: "center" }, children: jsx(GlyphSpinner, {}) })
+              jsx(PanelSectionLabel, { className: "px-2.5", children: "Key for this chat" }),
+              ownerMatchesPluginScope && credentials.isLoading
+                ? jsx("div", { className: "flex justify-center p-3", children: jsx(GlyphSpinner, {}) })
                 : null,
-              !ownerMatchesPluginScope || credentials.isError
+              !ownerMatchesPluginScope
                 ? jsx(ErrorState, {
-                    title: ownerMatchesPluginScope ? "Could not load keys" : "Wrong profile",
-                    description: ownerMatchesPluginScope
-                      ? messageOf(credentials.error)
-                      : "Switch to the profile that owns this chat to manage its keys.",
-                    children: jsx(Button, { size: "xs", onClick: refresh, children: "Retry" }),
+                    title: "Wrong profile",
+                    description: "Switch to the profile that owns this chat to manage its keys.",
                   })
-                : null,
+                : credentials.isError
+                  ? jsx(ErrorState, {
+                      title: "Could not load keys",
+                      description: messageOf(credentials.error),
+                      children: jsx(Button, { type: "button", size: "xs", onClick: refresh, children: "Retry" }),
+                    })
+                  : null,
               ownerMatchesPluginScope && credentials.isSuccess && entries.length === 0
                 ? jsx(EmptyState, { title: "No keys found", description: "Add a Bonzai client key below." })
                 : null,
-              jsx("div", {
-                style: styles.list,
-                children: entries.map((entry) =>
-                  jsx(KeyRow, {
-                    ctx,
-                    entry,
-                    active: entry.slug === activeSlug,
-                    busy: busy || chatBusy,
-                    allowed: ownerMatchesPluginScope,
-                    scope: { connectionId, profile },
-                    onSelect: switchKey,
-                    onRemoved: refresh,
-                  }, entry.slug),
-                ),
-              }),
+              ownerMatchesPluginScope
+                ? jsx("div", {
+                    className: "flex flex-col gap-0.5",
+                    children: orderedEntries.map((entry) =>
+                      jsx(KeyRow, {
+                        ctx,
+                        entry,
+                        active: entry.slug === activeSlug,
+                        verified,
+                        pendingHere: pendingSlug === entry.slug,
+                        busy: busy || chatBusy,
+                        allowed: ownerMatchesPluginScope,
+                        scope: { connectionId, profile },
+                        onSelect: switchKey,
+                        onChanged: refresh,
+                      }, entry.slug)
+                    ),
+                  })
+                : null,
             ],
           }),
 
-          jsx(Separator, {}),
-
           adding
-            ? jsxs("form", {
-                onSubmit: addAndUse,
-                style: styles.addBox,
+            ? jsxs("div", {
+                role: "group",
+                "aria-label": "Add Client Key",
+                "data-bonzai-add-form": "true",
+                // Not a <form>: inside the composer a nested form/submit would also send the chat draft.
+                onKeyDown: (e) => {
+                  if (e.key !== "Enter" || e.nativeEvent?.isComposing) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (ownerMatchesPluginScope && !busy && !chatBusy && newLabel.trim() && newKey.trim()) addAndUse(e);
+                },
+                className: "flex flex-col gap-2 rounded-lg border border-(--ui-stroke-secondary) bg-card p-2.5",
                 children: [
-                  jsx("span", { style: { fontSize: 12, fontWeight: 600 }, children: "Add Client Key" }),
+                  jsx("span", { className: "text-xs font-semibold text-foreground", children: "Add Client Key" }),
                   jsx(Input, {
                     autoFocus: true,
                     "aria-label": "Client name",
@@ -673,9 +933,12 @@ function Manager({ ctx }) {
                     value: newKey,
                     onChange: (e) => setNewKey(e.target.value),
                   }),
-                  jsx("span", { style: styles.hint, children: "Stored in this profile. Session selection does not disable Hermes provider fallback." }),
+                  jsx("span", {
+                    className: "text-[11px] text-(--ui-text-tertiary)",
+                    children: "Stored in this profile’s .env; never added to Hermes’ credential pool.",
+                  }),
                   jsxs("div", {
-                    style: { display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 4 },
+                    className: "mt-1 flex justify-end gap-1.5",
                     children: [
                       jsx(Button, {
                         size: "xs",
@@ -690,77 +953,138 @@ function Manager({ ctx }) {
                       }),
                       jsx(Button, {
                         size: "xs",
-                        type: "submit",
+                        type: "button",
+                        onClick: addAndUse,
                         disabled: !ownerMatchesPluginScope || busy || chatBusy || !newLabel.trim() || !newKey.trim(),
-                        children: busy ? "Saving…" : activeIdentity().runtimeId ? "Save & Use" : "Save",
+                        children: busy ? "Saving…" : identity.runtimeId ? "Save & Use" : "Save",
                       }),
                     ],
                   }),
                 ],
               })
-            : jsx(Button, {
-                size: "sm",
-                variant: "outline",
-                disabled: !ownerMatchesPluginScope || busy,
-                onClick: () => { if (scopeMatches(getActiveSessionIdentity())) setAdding(true); },
-                style: { width: "100%", justifyContent: "center" },
-                children: "+ Add Client Key",
-              }),
+            : ownerMatchesPluginScope
+              ? jsxs(RowButton, {
+                  // Quiet last row of the list (Hermes' add-row treatment), not a heavy outline button.
+                  disabled: busy,
+                  onClick: () => { if (scopeMatches(getActiveSessionIdentity())) setAdding(true); },
+                  className: "row-hover flex w-full items-center gap-2 rounded-md py-1.5 pl-2.5 pr-2 text-left text-[0.78rem] text-(--ui-text-tertiary) hover:text-foreground",
+                  children: [jsx(icons.Plus, { className: "size-3.5" }), "Add client key"],
+                })
+              : null,
         ],
       }),
     }),
   });
 }
 
+function ComposerKeyControl({ ctx }) {
+  const [open, setOpen] = useState(false);
+  // Several composers can be mounted (main + session tiles), and composer.actions gets no
+  // session context. The ChatView root carries data-composer-target ('main' | 'tile:<storedId>'):
+  // only the composer of the focused chat shows the live chip and owns the safety-net timers,
+  // instead of every tile mislabeling its own chat with the focused chat's key.
+  const anchor = useRef(null);
+  const [target, setTarget] = useState(null);
+  useEffect(() => {
+    const surface = anchor.current?.closest?.("[data-composer-target]");
+    setTarget(surface?.getAttribute("data-composer-target") ?? "main");
+  }, []);
+  const focusedRuntime = useValue(host.state.focusedSessionId);
+  const focusedStored = useValue(host.state.focusedStoredSessionId);
+  const primaryRuntime = useValue(host.state.activeSessionId ?? host.state.focusedSessionId);
+  const forFocused = target === null
+    ? false
+    : target.startsWith("tile:")
+      ? target.slice(5) === focusedStored
+      : !focusedRuntime || focusedRuntime === primaryRuntime;
+  return jsx("span", {
+    ref: anchor,
+    className: "contents",
+    children: forFocused ? jsx(FocusedComposerKeyControl, { ctx, open, setOpen }) : null,
+  });
+}
+
+function FocusedComposerKeyControl({ ctx, open, setOpen }) {
+  const { chipLabel, tone, activeLabel } = useKeyState(ctx, { poll: true });
+  return jsxs(Popover, {
+    open,
+    onOpenChange: setOpen,
+    children: [
+      jsx(PopoverTrigger, {
+        asChild: true,
+        children: jsxs(Button, {
+          size: "xs",
+          variant: "ghost",
+          type: "button",
+          title: `Bonzai key: ${activeLabel}`,
+          "aria-label": `Bonzai key: ${activeLabel}`,
+          // Shrinkable (Button defaults to shrink-0) so a narrow composer keeps its send button:
+          // the label truncates first and the status dot always stays.
+          className: "h-6 min-w-0 shrink gap-1.5 px-2 text-xs font-medium",
+          style: { maxWidth: 140 },
+          children: [
+            jsx(StatusDot, { tone }),
+            jsx("span", { className: "min-w-0 truncate", children: chipLabel }),
+          ],
+        }),
+      }),
+      jsx(PopoverContent, {
+        align: "end",
+        className: "w-80 overflow-hidden p-0",
+        children: jsx(Manager, { ctx, maxHeight: 440 }),
+      }),
+    ],
+  });
+}
+
+function SessionRowKeyBadge({ sessionId }) {
+  const label = useValue(sessionBadgeMap)[sessionId];
+  if (!label) return null;
+  return jsx("span", {
+    className: "shrink-0 truncate rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-(--ui-text-tertiary)",
+    style: { maxWidth: 72 },
+    title: `Bonzai key: ${label}`,
+    children: label,
+  });
+}
+
 export default {
   id: PLUGIN_ID,
   name: "Bonzai Key Manager",
-  description: "Select and manage client API keys per chat session.",
+  description: "Select and manage Bonzai client API keys per chat session.",
   defaultEnabled: true,
   register(ctx) {
     const saved = ctx.storage?.get(PENDING_STORAGE_KEY, {});
     if (saved && typeof saved === "object" && !Array.isArray(saved)) pendingSelections.set(saved);
-    const settingsAvailable = typeof ctx.registerSettingsPage === "function" && typeof sdk.pluginSettingsHref === "function";
-    if (settingsAvailable) ctx.registerSettingsPage({ id: "keys", title: "Bonzai Keys", render: () => jsx(Manager, { ctx }) });
-    // Routes predate the settings seam; namespace import keeps older-host loading safe.
-    if (!settingsAvailable && sdk.ROUTES_AREA) ctx.registerMany([{ id: "keys-page", area: sdk.ROUTES_AREA, data: { path: "/bonzai-keys" }, render: () => jsx(Manager, { ctx }) }]);
+
+    ctx.registerSettingsPage({
+      id: "keys",
+      title: "Bonzai Keys",
+      render: () => jsx(Manager, { ctx }),
+    });
+
     ctx.registerMany([
       {
-        id: "status",
-        area: STATUSBAR_AREAS.right,
+        id: "composer-key",
+        area: COMPOSER_AREAS.actions,
         order: 82,
-        data: {
-          id: "bonzai-key-manager.status",
-          label: jsx(BonzaiStatusLabel, { ctx }),
-          title: "Bonzai Keys & Client Selection",
-          variant: "menu",
-          menuAlign: "end",
-          menuClassName: "w-[320px] p-0",
-          menuContent: () => jsx(Manager, { ctx }),
-        },
+        render: () => jsx(ComposerKeyControl, { ctx }),
       },
       {
-        id: "manager",
-        area: PANES_AREA,
-        title: "Bonzai Keys",
-        data: { placement: "right", width: "320px" },
-        render: () => jsx(Manager, { ctx }),
+        id: "session-key-badge",
+        area: SESSION_ROW_AREAS.trailing,
+        data: {
+          render: ({ sessionId }) => jsx(SessionRowKeyBadge, { sessionId }),
+        },
       },
       {
         id: "focus",
         area: PALETTE_AREA,
         data: {
-          id: "bonzai-key-manager.focus",
+          id: `${PLUGIN_ID}.focus`,
           label: "Bonzai: Select client key",
-          keywords: ["bonzai", "client", "keys", "landal", "io"],
-          run: () => {
-            if (settingsAvailable) { host.navigate(sdk.pluginSettingsHref(`${PLUGIN_ID}:keys`)); return; }
-            if (sdk.ROUTES_AREA) { host.navigate("/bonzai-keys"); return; }
-            host.notify({
-              kind: "info",
-              message: "Click the Bonzai menu in the bottom-right status bar to switch client keys.",
-            });
-          },
+          keywords: ["bonzai", "client", "keys", "billing", "io"],
+          run: () => host.navigate(pluginSettingsHref(`${PLUGIN_ID}:keys`)),
         },
       },
     ]);
