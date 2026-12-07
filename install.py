@@ -65,7 +65,7 @@ APP_DESKTOP_PLUGIN_FILE = APP_DESKTOP_PLUGIN_DIR / "plugin.js"
 PROFILE_DESKTOP_PLUGIN_DIR = HERMES_HOME / "desktop-plugins" / KEY_MANAGER_ID
 
 BONZAI_BASE_URL = "https://api-v2.bonzai.iodigital.com"
-DEFAULT_MODEL = "gemini-3.7-flash"
+DEFAULT_MODEL = "gpt-6-luna"  # Luna 6.0
 # 0.23.3 ships persistence_assembly (public lineage reads used by the Key Manager).
 MIN_HERMES_VERSION = (0, 23, 3)
 RESERVED_ALIASES = frozenset({"io", "default", "bonzai", "bonzai-api-key"})
@@ -580,7 +580,7 @@ def prompt_api_key_if_needed() -> str | None:
                 client_name = input("Client / project name (e.g. landal, heineken): ").strip()
                 if not client_name:
                     return None
-                model = input(f"Preferred model for this client [{DEFAULT_MODEL}]: ").strip() or DEFAULT_MODEL
+                model = input(f"Preferred model for this project [{DEFAULT_MODEL}]: ").strip() or DEFAULT_MODEL
                 log("A different default iO key is required to move this key to a client.")
                 new_key = getpass.getpass("New default Bonzai API Key (Enter cancels the move): ").strip()
                 if not new_key or new_key == existing_key:

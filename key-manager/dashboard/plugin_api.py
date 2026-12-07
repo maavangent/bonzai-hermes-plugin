@@ -46,7 +46,7 @@ BONZAI_BASE_URL = "https://api-v2.bonzai.iodigital.com"
 API_KEY_ENV_VAR = "BONZAI_API_KEY"
 DEFAULT_SLUG = "io"
 DEFAULT_LABEL = "iO (Personal)"
-DEFAULT_CLIENT_MODEL = "gemini-3.7-flash"
+DEFAULT_CLIENT_MODEL = "gpt-6-luna"  # Luna 6.0
 # Names that would shadow the default route or read as the default key.
 RESERVED_SLUGS = frozenset({DEFAULT_SLUG, "default", "bonzai", "bonzai-api-key"})
 _SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")

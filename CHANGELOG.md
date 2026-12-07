@@ -1,5 +1,9 @@
 # Changelog
 
+## Provider 2.12.1 / Key Manager 3.1.1 (2026-12-07)
+
+- **Luna 6.0 (`gpt-6-luna`) is the new default** for fresh installs, the `io` alias on a fresh setup, and new project keys (app, wizard and `--add-alias`). Existing model choices, aliases and project keys are left as they are.
+
 ## Key Manager 3.1.0 (2026-12-07)
 
 - **Make personal key.** A project key's ⋮ menu can promote it to **iO (Personal)**. The old personal key is kept as **iO (previous YYMMDD)**; chats on the promoted key move to iO (Personal). A chat still routed to the promoted key's picker group keeps working, now on the personal key.

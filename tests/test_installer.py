@@ -41,9 +41,9 @@ def test_provider_manifest_declares_v2_metadata():
     assert provider["api_version"] == 1
     assert provider["license"] == "MIT"
     assert provider["homepage"] == "https://github.com/maavangent/bonzai-hermes-plugin"
-    assert provider["version"] == "2.12.0"
-    assert km["version"] == "3.1.0"
-    assert dashboard["version"] == "3.1.0"
+    assert provider["version"] == "2.12.1"
+    assert km["version"] == "3.1.1"
+    assert dashboard["version"] == "3.1.1"
 
 
 def load_installer(home: Path):
@@ -530,10 +530,10 @@ def test_configure_bonzai_defaults(tmp_path):
 
     config = installer._load_config()
     assert config["model"]["provider"] == "bonzai"
-    assert config["model"]["default"] == "gemini-3.7-flash"
+    assert config["model"]["default"] == "gpt-6-luna"
     assert "io" in config["model_aliases"]
     assert config["model_aliases"]["io"]["provider"] == "bonzai"
-    assert config["model_aliases"]["io"]["model"] == "gemini-3.7-flash"
+    assert config["model_aliases"]["io"]["model"] == "gpt-6-luna"
 
 
 @pytest.mark.parametrize("model", [

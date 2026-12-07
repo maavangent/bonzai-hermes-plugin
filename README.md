@@ -4,7 +4,7 @@ Use iO's [Bonzai](https://bonzai.iodigital.com/) models in Hermes, and bill each
 
 | | |
 |---|---|
-| **Versions** | Provider 2.12.0 · Key Manager 3.1.0 |
+| **Versions** | Provider 2.12.1 · Key Manager 3.1.1 |
 | **Requires** | Hermes ≥ 0.23.3 on macOS, Linux or Windows |
 | **Contains** | Bonzai model provider, installer, Key Manager (backend + Desktop UI) |
 
@@ -33,7 +33,7 @@ git clone https://github.com/maavangent/bonzai-hermes-plugin /tmp/bonzai-plugin 
 git clone https://github.com/maavangent/bonzai-hermes-plugin $env:TEMP\bonzai-plugin; cd $env:TEMP\bonzai-plugin; python install.py --interactive; cd ~; Remove-Item -Recurse -Force $env:TEMP\bonzai-plugin
 ```
 
-A fresh setup starts on `gemini-3.7-flash`. If you already picked a model, it stays. Type `/model io` in a chat to switch to Bonzai.
+A fresh setup starts on Luna 6.0 (`gpt-6-luna`). If you already picked a model, it stays. Type `/model io` in a chat to switch to Bonzai.
 
 > Never paste API keys into a chat, and blur keys in screenshots.
 
@@ -194,7 +194,7 @@ The catalog is cached in `$HERMES_HOME/bonzai_models_cache.json` per profile and
 | `~/.hermes/plugins/model-providers/bonzai/` | The provider (auto-discovered) |
 | `~/.hermes/plugins/bonzai-key-manager/` | Key Manager backend, enabled |
 | `~/.hermes/desktop-plugins/bonzai-key-manager/plugin.js` | Desktop UI, shared by all profiles, on by default |
-| `config.yaml` | The `io` alias; Bonzai + `gemini-3.7-flash` only on a fresh setup |
+| `config.yaml` | The `io` alias; Bonzai + Luna 6.0 (`gpt-6-luna`) only on a fresh setup |
 | `.env` | Your key, written atomically with owner-only permissions |
 
 It respects `HERMES_HOME` (default `~/.hermes`). Invalid config stops the install before any file is replaced.

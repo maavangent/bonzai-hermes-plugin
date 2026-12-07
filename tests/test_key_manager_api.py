@@ -91,7 +91,7 @@ def test_added_client_key_is_an_alias_and_never_a_pool_candidate(api):
     assert credential["label"] == "Landal NL"
     assert "landal-super-secret" not in response.text
     assert _config(home)["model_aliases"]["landal-nl"] == {
-        "model": "gemini-3.7-flash",
+        "model": "gpt-6-luna",
         "provider": "custom",
         "base_url": BONZAI_URL,
         "key_env": "BONZAI_LANDAL_NL_API_KEY",
