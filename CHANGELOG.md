@@ -1,5 +1,12 @@
 # Changelog
 
+## Key Manager 3.1.0 (2026-12-07)
+
+- **Make personal key.** A project key's ⋮ menu can promote it to **iO (Personal)**. The old personal key is kept as **iO (previous YYMMDD)**; chats on the promoted key move to iO (Personal). A chat still routed to the promoted key's picker group keeps working, now on the personal key.
+- **Replace current personal key** checkbox when adding a key; the name is then optional.
+- **Wording:** "client key" is now "project key" everywhere, and "Shared key" is now **Duplicate key**. The storage note under the add form is gone.
+- If writing the config fails mid-promote, `.env` is restored.
+
 ## Provider 2.12.0 / Key Manager 3.0.0 (2026-12-04)
 
 Requires **Hermes ≥ 0.23.3**.

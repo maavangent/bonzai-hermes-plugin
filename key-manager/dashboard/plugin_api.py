@@ -418,18 +418,18 @@ def _mark_shared_keys(items: list[dict], secrets: dict[str, str]) -> None:
 def add_credential(request: AddCredentialRequest) -> dict:
     # Generic message: a validation error must never echo the submitted key.
     if _has_control_chars(request.api_key) or _has_control_chars(request.label):
-        raise HTTPException(status_code=422, detail="Client name and key must not contain line breaks or control characters")
+        raise HTTPException(status_code=422, detail="Project name and key must not contain line breaks or control characters")
     slug = slugify(request.label)
     if not slug:
-        raise HTTPException(status_code=422, detail="Use letters or numbers in the client name")
+        raise HTTPException(status_code=422, detail="Use letters or numbers in the project name")
     if slug in RESERVED_SLUGS:
-        raise HTTPException(status_code=422, detail=f"“{request.label}” is reserved for the default iO key")
+        raise HTTPException(status_code=422, detail=f"“{request.label}” is reserved for the personal iO key")
     cfg = load_config()
     if slug in _aliases(cfg):
         raise HTTPException(status_code=409, detail=f"A key or model alias named “{slug}” already exists")
     env_var = env_var_for(slug)
     if env_var in _read_env_file():
-        raise HTTPException(status_code=409, detail="A stored key already uses this client name")
+        raise HTTPException(status_code=409, detail="A stored key already uses this project name")
     try:
         _store_secret(env_var, request.api_key)
         _aliases(cfg)[slug] = _alias_entry(request.label, env_var, request.model or _configured_model(cfg) or DEFAULT_CLIENT_MODEL)
@@ -529,7 +529,7 @@ def prepare_credential_route(slug: str, request: PrepareRouteRequest) -> dict:
 def rename_credential(slug: str, request: RenameCredentialRequest) -> dict:
     """Change the display label only; alias and secret keep their names."""
     if slug == DEFAULT_SLUG:
-        raise HTTPException(status_code=403, detail="The default iO key cannot be renamed")
+        raise HTTPException(status_code=403, detail="The personal iO key cannot be renamed")
     cfg = load_config()
     entry = _client_alias(cfg, slug)
     entry["label"] = request.label
@@ -548,7 +548,7 @@ def rename_credential(slug: str, request: RenameCredentialRequest) -> dict:
 @_serialized_mutation
 def remove_credential(slug: str) -> Response:
     if slug == DEFAULT_SLUG:
-        raise HTTPException(status_code=403, detail="The default iO key cannot be removed here")
+        raise HTTPException(status_code=403, detail="The personal iO key cannot be removed here")
     cfg = load_config()
     entry = _client_alias(cfg, slug)
     env_var = str(entry["key_env"]).strip()
@@ -572,6 +572,102 @@ def remove_credential(slug: str) -> Response:
     _forget_sessions_for(slug)
     _emit_changed("credentials")
     return Response(status_code=204)
+
+
+def _today_yymmdd() -> str:
+    import datetime
+    return datetime.date.today().strftime("%y%m%d")
+
+
+def _unique_slug(base: str, taken) -> str:
+    slug, n = base, 2
+    while slug in taken:
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+@router.post("/credentials/{slug}/promote")
+@_serialized_mutation
+def promote_credential(slug: str) -> dict:
+    """Make a project key the personal iO key.
+
+    The previous personal key is kept as project key "iO (previous YYMMDD)", so
+    nothing is lost. The promoted entry disappears from the list; chats bound to
+    it are rebound to the personal key. Its picker endpoint is repointed to
+    BONZAI_API_KEY instead of deleted: a chat still routed to it keeps working
+    (Hermes refuses unknown providers) and bills the same key as before.
+    """
+    if slug == DEFAULT_SLUG:
+        raise HTTPException(status_code=409, detail="This is already the personal key")
+    cfg = load_config()
+    entry = _client_alias(cfg, slug)
+    env_var = str(entry["key_env"]).strip()
+    env = _read_env_file()
+    new_key = env.get(env_var, "").strip()
+    if not new_key:
+        raise HTTPException(status_code=409, detail="This project key has no stored value")
+    old_key = _default_key(env)
+    label = str(entry.get("label") or slug)
+
+    previous_slug = None
+    previous_env = None
+    aliases = _aliases(cfg)
+    if old_key and old_key != new_key:
+        # Reuse a project key that already holds the old personal key instead of duplicating it.
+        existing = next(
+            (s for s, a in aliases.items()
+             if s not in RESERVED_SLUGS and s != slug and _is_bonzai_client_alias(a)
+             and env.get(str(a.get("key_env", "")).strip(), "").strip() == old_key),
+            None,
+        )
+        if existing:
+            previous_slug = existing
+        else:
+            stamp = _today_yymmdd()
+            previous_slug = _unique_slug(f"io-previous-{stamp}", set(aliases) | RESERVED_SLUGS)
+            previous_env = env_var_for(previous_slug)
+            if previous_env in env:
+                raise HTTPException(status_code=409, detail="A stored key already uses the backup name; try again tomorrow or rename it")
+            aliases[previous_slug] = _alias_entry(
+                f"iO (previous {stamp})", previous_env,
+                str(entry.get("model") or _configured_model(cfg) or DEFAULT_CLIENT_MODEL),
+            )
+
+    providers = cfg.get("providers")
+    endpoint_key = _endpoint_key(slug)
+    if isinstance(providers, dict) and _is_own_endpoint(providers.get(endpoint_key), env_var):
+        providers[endpoint_key]["key_env"] = API_KEY_ENV_VAR
+        providers[endpoint_key]["name"] = f"Bonzai · {label} (now personal)"
+    del aliases[slug]
+
+    # Order: back up the old key, write the new personal key, then config. Any failure restores .env.
+    try:
+        if previous_env:
+            _store_secret(previous_env, old_key)
+        _store_secret(API_KEY_ENV_VAR, new_key)
+        _save_config_verified(cfg, "model_aliases", "providers", detail="This Hermes installation does not allow changing the personal key")
+    except BaseException:
+        if old_key:
+            save_env_value(API_KEY_ENV_VAR, old_key)
+        if previous_env:
+            remove_env_value(previous_env)
+        raise
+
+    still_used = any(
+        isinstance(a, dict) and str(a.get("key_env", "")).strip() == env_var for a in aliases.values()
+    )
+    if not still_used:
+        remove_env_value(env_var)
+
+    def rebind(data: dict) -> None:
+        for session_id in [sid for sid, value in data.items() if value == slug]:
+            data[session_id] = DEFAULT_SLUG
+    _update_session_keys(rebind)
+    _emit_changed("credentials")
+    return {
+        "personal": {"label": DEFAULT_LABEL, "masked": _mask(new_key)},
+        "previous": {"slug": previous_slug, "label": aliases[previous_slug]["label"] if previous_slug else None},
+    }
 
 
 # ---------------------------------------------------------------------------

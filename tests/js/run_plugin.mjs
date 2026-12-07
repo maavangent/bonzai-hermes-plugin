@@ -53,8 +53,8 @@ const type = async (selector, value) => {
   });
 };
 const formData = async () => {
-  await click('Add client key');
-  await type('input:not([type="password"])', 'New Client');
+  await click('Add project key');
+  await type('input:not([type="password"])', 'New Project');
   await type('input[type="password"]', 'synthetic-test-value');
 };
 // The add form is a div (not a <form>) so it can never submit the composer; save = Save button / Enter.
@@ -131,7 +131,7 @@ await scenario('deferred', () => sdk.rpcResult({ key: 'model', value: 'landal', 
 await scenario('foreign-owner', () => sdk.setOwner({ connectionId: 'remote', profile: 'work' }), async () => {
   const props = sdk.buttons.get('Use Landal') ?? sdk.buttons.get('Use');
   if (props?.onClick) await act(async () => props.onClick());
-  const add = sdk.buttons.get('Add client key');
+  const add = sdk.buttons.get('Add project key');
   if (add?.onClick) await act(async () => add.onClick());
 });
 await scenario('save-focus-race', () => sdk.setSaveDelay(25), async () => {
@@ -148,7 +148,7 @@ await scenario('profile-secret-clear', () => {}, async () => {
   await formData();
   await act(async () => { sdk.setProfile('work'); sdk.setOwner({ connectionId: 'local', profile: 'work' }); });
   await tick();
-  await click('Add client key');
+  await click('Add project key');
 });
 await scenario('rename', () => {}, async () => { await click('Rename Landal'); await type('input', 'Landal Updated'); await click('Save name'); });
 await scenario('test-stored', () => {}, () => click('Test Landal'));
@@ -292,6 +292,16 @@ await scenario('row-click-switches', () => {}, async () => {
   const row = [...document.querySelectorAll('[data-slot="row-button"]')].find(b => b.getAttribute('aria-label') === 'Use Landal');
   if (!row) throw new Error('Landal row button missing');
   await act(async () => row.click()); await tick();
+});
+await scenario('promote-via-menu', () => {}, async () => {
+  await click('Make Landal');
+  await click('Make personal');
+});
+await scenario('add-as-personal', () => {}, async () => {
+  await click('Add project key');
+  await type('input[type="password"]', 'synthetic-test-value');
+  await click('Replace current personal key');
+  await click('Save as personal');
 });
 const composerKey = registered.find(i => i.id === 'composer-key');
 const rowBadge = registered.find(i => i.id === 'session-key-badge');

@@ -396,8 +396,8 @@ def test_default_row_menu_only_offers_test(report):
 
 def test_shared_key_is_flagged_but_not_refused(report):
     s = scenario(report, "shared-key-warning")
-    assert "Shared key" in s["text"]
-    assert "same key as iO (Personal)" in s["text"] and "billed there" in s["text"]
+    assert "Duplicate key" in s["text"]
+    assert "duplicate of iO (Personal)" in s["text"] and "billed there" in s["text"]
 
 
 def test_backend_shared_key_marker_is_used_by_plugin():
@@ -405,3 +405,28 @@ def test_backend_shared_key_marker_is_used_by_plugin():
     assert "same_key_as" in source
     for primitive in ("PanelRowMenu", "PanelPill", "PanelSectionLabel", "RowButton"):
         assert primitive in source, primitive
+
+
+def test_make_personal_key_from_the_row_menu(report):
+    s = scenario(report, "promote-via-menu")
+    assert any(c.get("path") == "/credentials/landal/promote" and c["method"] == "POST" for c in s["calls"])
+    assert any("now your personal key" in n["message"] and "iO (previous 261207)" in n["message"] for n in s["notices"])
+    assert "iO (previous 261207)" in s["text"]
+
+
+def test_add_key_can_replace_the_personal_key(report):
+    s = scenario(report, "add-as-personal")
+    posts = [c for c in s["calls"] if c.get("method") == "POST"]
+    assert posts[0]["path"] == "/credentials" and posts[0]["body"]["label"] == "New personal key"
+    assert any(c["path"] == "/credentials/new-client/promote" for c in posts)
+    # Replacing the personal key does not also switch this chat to a project route.
+    assert not any(c.get("method") == "session.model" for c in s["calls"])
+
+
+def test_ui_says_project_key_and_hides_storage_details():
+    source = PLUGIN.read_text(encoding="utf-8")
+    import re
+    visible = re.findall(r'["`]([^"`\n]*[Cc]lient [^"`\n]*)["`]', source)
+    assert not [text for text in visible if "client" in text.lower() and "key" in text.lower()], visible
+    assert "credential pool" not in source.split("export default")[0].split("function KeyRow")[1]
+    assert "Make personal key" in source and "Replace current personal key" in source

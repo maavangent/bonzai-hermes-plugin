@@ -890,3 +890,89 @@ def test_two_clients_sharing_a_key_flag_the_later_one(api):
     assert "same_key_as" not in listed["acme"]
     assert listed["beta"]["same_key_as"] == {"slug": "acme", "label": "Acme"}
     assert "same_key_as" not in listed["gamma"]
+
+
+def _env_values(home) -> dict:
+    out = {}
+    for line in (home / ".env").read_text().splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            out[key.strip()] = value.strip().strip('"\'')
+    return out
+
+
+def test_promote_swaps_personal_key_and_keeps_dated_backup(api, monkeypatch):
+    module, client, home = api
+    monkeypatch.setattr(module, "_today_yymmdd", lambda: "261207")
+    client.post("/credentials", json={"label": "Bonzai Work", "api_key": "work-secret-abcd"})
+    client.post("/sessions/chat-1", json={"slug": "bonzai-work"})
+    module._persist_client_endpoint("bonzai-work", "gemini-3.7-flash", None)
+
+    res = client.post("/credentials/bonzai-work/promote")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["previous"] == {"slug": "io-previous-261207", "label": "iO (previous 261207)"}
+    assert "work-secret-abcd" not in res.text and "env-super-secret" not in res.text
+
+    env = _env_values(home)
+    assert env["BONZAI_API_KEY"] == "work-secret-abcd"
+    assert env["BONZAI_IO_PREVIOUS_261207_API_KEY"] == "env-super-secret"
+    assert "BONZAI_BONZAI_WORK_API_KEY" not in env
+
+    listed = {c["slug"]: c for c in client.get("/credentials").json()["credentials"]}
+    assert set(listed) == {"io", "io-previous-261207"}
+    assert listed["io"]["masked"].endswith("abcd")
+    assert listed["io-previous-261207"]["label"] == "iO (previous 261207)"
+    # Chats on the promoted key now read as the personal key.
+    assert client.get("/sessions").json()["sessions"] == {"chat-1": "io"}
+    # A chat still routed to the old picker endpoint keeps resolving, now on the personal key.
+    endpoint = _config(home)["providers"]["bonzai-key-bonzai-work"]
+    assert endpoint["key_env"] == "BONZAI_API_KEY"
+
+
+def test_promote_reuses_existing_backup_of_old_personal_key(api, monkeypatch):
+    module, client, home = api
+    client.post("/credentials", json={"label": "Extra key TEST", "api_key": "env-super-secret"})
+    client.post("/credentials", json={"label": "Acme", "api_key": "acme-secret-1234"})
+    assert client.post("/credentials/acme/promote").json()["previous"]["slug"] == "extra-key-test"
+    listed = {c["slug"] for c in client.get("/credentials").json()["credentials"]}
+    assert listed == {"io", "extra-key-test"}
+
+
+def test_promote_of_identical_key_needs_no_backup(api):
+    _module, client, _home = api
+    client.post("/credentials", json={"label": "Same", "api_key": "env-super-secret"})
+    body = client.post("/credentials/same/promote").json()
+    assert body["previous"] == {"slug": None, "label": None}
+    assert {c["slug"] for c in client.get("/credentials").json()["credentials"]} == {"io"}
+
+
+def test_promote_rolls_back_env_when_config_save_is_refused(api, monkeypatch):
+    module, client, home = api
+    client.post("/credentials", json={"label": "Acme", "api_key": "acme-secret-1234"})
+    def refuse(*_args, **_kwargs):
+        raise module.HTTPException(status_code=409, detail="refused")
+    monkeypatch.setattr(module, "_save_config_verified", refuse)
+    assert client.post("/credentials/acme/promote").status_code == 409
+    env = _env_values(home)
+    assert env["BONZAI_API_KEY"] == "env-super-secret"
+    assert env["BONZAI_ACME_API_KEY"] == "acme-secret-1234"
+    assert not any(k.startswith("BONZAI_IO_PREVIOUS") for k in env)
+
+
+def test_promote_refuses_personal_and_unknown_keys(api):
+    _module, client, _home = api
+    assert client.post("/credentials/io/promote").status_code == 409
+    assert client.post("/credentials/nope/promote").status_code == 404
+
+
+def test_promoted_endpoint_still_resolves_with_real_hermes_runtime(api):
+    module, client, home = api
+    client.post("/credentials", json={"label": "Acme", "api_key": "acme-secret-1234"})
+    module._persist_client_endpoint("acme", "gemini-3.7-flash", None)
+    client.post("/credentials/acme/promote")
+    from hermes_cli.config import load_config  # noqa: F401  (ensure fresh config read)
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    runtime = resolve_runtime_provider(requested="custom:bonzai-key-acme")
+    assert runtime["base_url"].rstrip("/").startswith("https://api-v2.bonzai.iodigital.com")
+    assert runtime["api_key"] == "acme-secret-1234"

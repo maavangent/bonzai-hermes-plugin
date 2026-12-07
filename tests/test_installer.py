@@ -42,8 +42,8 @@ def test_provider_manifest_declares_v2_metadata():
     assert provider["license"] == "MIT"
     assert provider["homepage"] == "https://github.com/maavangent/bonzai-hermes-plugin"
     assert provider["version"] == "2.12.0"
-    assert km["version"] == "3.0.0"
-    assert dashboard["version"] == "3.0.0"
+    assert km["version"] == "3.1.0"
+    assert dashboard["version"] == "3.1.0"
 
 
 def load_installer(home: Path):

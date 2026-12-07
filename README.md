@@ -1,10 +1,10 @@
 # Bonzai for Hermes
 
-Use iO's [Bonzai](https://bonzai.iodigital.com/) models in Hermes, and bill each chat to the right key: your personal iO key or a client's.
+Use iO's [Bonzai](https://bonzai.iodigital.com/) models in Hermes, and bill each chat to the right key: your personal iO key or a project key.
 
 | | |
 |---|---|
-| **Versions** | Provider 2.12.0 · Key Manager 3.0.0 |
+| **Versions** | Provider 2.12.0 · Key Manager 3.1.0 |
 | **Requires** | Hermes ≥ 0.23.3 on macOS, Linux or Windows |
 | **Contains** | Bonzai model provider, installer, Key Manager (backend + Desktop UI) |
 
@@ -45,54 +45,63 @@ Next to the model picker sits the **Bonzai key** chip. Click it:
 
 - **The key this chat uses is on top**, with an accent stripe and an **In use** pill. It reads **In use · verified** once Hermes confirms the live credential.
 - **Click another row to switch.** Only the focused chat changes, and its model stays the same.
-- **⋮ menu per row** (or right-click): **Test key**, **Rename**, **Remove**. Your personal key can only be tested.
-- **+ Add client key** at the bottom of the list.
+- **⋮ menu per row** (or right-click): **Test key**, **Make personal key**, **Rename**, **Remove**. Your personal key can only be tested.
+- **+ Add project key** at the bottom of the list. Tick **Replace current personal key** to make the new key your personal key straight away.
 
 A notice only appears when something needs your attention:
 
 | Notice | What happened | What to do |
 |---|---|---|
-| *This chat now runs on iO (Personal), not Landal* | The chat moved off its client key, for example by picking a model from the plain **Bonzai** group | Click **Switch back** |
+| *This chat now runs on iO (Personal), not ACME* | The chat moved off its project key, for example by picking a model from the plain **Bonzai** group | Click **Switch back** |
 | *Key mismatch* | The live credential is not the key you chose | Pick the key again, or start a new chat |
-| *Shared key* | This client key is identical to your personal key (or another client's), so usage lands there | Ask the client for their own key |
+| *Duplicate key* | This project key is identical to your personal key (or another project's), so usage lands there | Get a separate key for the project |
 | *Pending* | Hermes deferred the switch because the chat was busy | Pick the key again once the chat is idle |
 
 You'll also find your keys here:
 
-- **Sidebar:** chats on a client key show the client name on their row, also after auto-compression.
-- **Settings → Plugins → Bonzai Keys**, or **Bonzai: Select client key** in `⌘K` / `Ctrl+K`.
+- **Sidebar:** chats on a project key show the project name on their row, also after auto-compression.
+- **Settings → Plugins → Bonzai Keys**, or **Bonzai: Select project key** in `⌘K` / `Ctrl+K`.
 
-### Client keys in the model picker
+### Make a key your personal key
 
-Every client key you've used gets its own picker group, **Bonzai · Landal**, with the same models as **Bonzai**. In a client chat, pick models from that client's group. The plain **Bonzai** group always uses your personal key, so picking from it moves the chat back to iO billing (and shows the drift notice).
+Got a new personal key, or want a project key to become your default? Open its ⋮ menu → **Make personal key** and confirm. Or tick **Replace current personal key** when you add a new key.
+
+- The key becomes **iO (Personal)**: new chats and new turns bill to it.
+- Your old personal key is kept as a project key named **iO (previous YYMMDD)**, so you can see when you switched and go back. Remove it once you're sure.
+- Chats set to the promoted key move to **iO (Personal)**. Billing doesn't change, it's the same key.
+- A chat that's busy at that moment finishes its current turn on the old key.
+
+### Project keys in the model picker
+
+Every project key you've used gets its own picker group, **Bonzai · ACME**, with the same models as **Bonzai**. In a project chat, pick models from that project's group. The plain **Bonzai** group always uses your personal key, so picking from it moves the chat back to iO billing (and shows the drift notice).
 
 Hermes can't yet bind a key to a chat without a separate group ([hermes-agent#118285](https://github.com/NousResearch/hermes-agent/issues/118285)).
 
 ---
 
-## Add client keys
+## Add project keys
 
 Three ways, same result:
 
-1. **In the app:** Bonzai key chip → **+ Add client key**. Use **Test key** in the ⋮ menu to check it with Bonzai.
+1. **In the app:** Bonzai key chip → **+ Add project key**. Use **Test key** in the ⋮ menu to check it with Bonzai.
 2. **Setup wizard:** `python install.py --add-alias`, or option 2 in the launcher.
 3. **By hand:** store the key, then add an alias to `~/.hermes/config.yaml`.
 
    ```text
-   /env set BONZAI_LANDAL_API_KEY=<key>
+   /env set BONZAI_ACME_API_KEY=<key>
    ```
 
    ```yaml
    model_aliases:
-     landal:
-       model: gemini-3.7-flash
+     acme:
+       model: gpt-6-luna   # Luna 6.0
        provider: custom
        base_url: "https://api-v2.bonzai.iodigital.com"
-       key_env: BONZAI_LANDAL_API_KEY
-       label: Landal   # optional, shown in the Key Manager
+       key_env: BONZAI_ACME_API_KEY
+       label: ACME   # optional, shown in the Key Manager
    ```
 
-   Switch with `/model landal`, and back with `/model io`.
+   Switch with `/model acme`, and back with `/model io`.
 
 ---
 
@@ -104,7 +113,7 @@ Run the installer again. It's safe on an existing install: keys, aliases and you
 2. Get the new version: a fresh ZIP, or `git pull --ff-only` in your checkout.
 3. Run the launcher → **Install / Update Bonzai** → **Keep as default iO key**.
 4. Quit and reopen Hermes Desktop.
-5. Quick test in a short chat: switch personal → client → personal. The model shouldn't change.
+5. Quick test in a short chat: switch personal → project → personal. The model shouldn't change.
 
 **Broken install?** One command for macOS / Linux:
 
@@ -115,7 +124,7 @@ tmp_dir="$(mktemp -d)" && git clone --depth 1 https://github.com/maavangent/bonz
 <details>
 <summary>What an update cleans up from older versions</summary>
 
-- Client keys from 1.x that sit in Hermes' credential pool move to their own `.env` secret and alias. OAuth rows and other providers are left alone. A pool row holding your personal key is dropped instead of becoming a "client".
+- Project keys from 1.x that sit in Hermes' credential pool move to their own `.env` secret and alias. OAuth rows and other providers are left alone. A pool row holding your personal key is dropped instead of becoming a project key.
 - Old Desktop UI copies in profile folders, and a stray `desktop/` folder inside the backend package, are removed.
 - A pre-2.12 `HermesOverlay` patch in Hermes' `providers.py` is stripped.
 
@@ -127,7 +136,7 @@ tmp_dir="$(mktemp -d)" && git clone --depth 1 https://github.com/maavangent/bonz
 
 | Command | What it does |
 |---|---|
-| `python install.py --check` | Health check: Hermes version, provider, Key Manager, Desktop UI, your key, client keys left in the credential pool, stale copies, outdated files |
+| `python install.py --check` | Health check: Hermes version, provider, Key Manager, Desktop UI, your key, project keys left in the credential pool, stale copies, outdated files |
 | `python install.py` | Install or repair |
 | `python install.py --uninstall` | Remove from the current profile. The Desktop UI stays while another profile still uses it |
 | `python install.py --interactive` | A menu with all of the above |
@@ -141,9 +150,9 @@ Run these with Hermes' own Python (the launchers find it), so `config.yaml` keep
 ## How it works
 
 <details>
-<summary><b>Why client keys never mix</b></summary>
+<summary><b>Why project keys never mix</b></summary>
 
-Each client key is its own `.env` secret, referenced by a `model_aliases` entry (for `/model <slug>`) and a named `providers:` endpoint (for per-chat switching in Desktop). Client keys never go into Hermes' credential pool: Hermes rotates pool keys after a rate limit or a rejected key, so a pooled client key could silently bill iO work to a client, or the reverse. `--check` warns if it finds any.
+Each project key is its own `.env` secret, referenced by a `model_aliases` entry (for `/model <slug>`) and a named `providers:` endpoint (for per-chat switching in Desktop). Project keys never go into Hermes' credential pool: Hermes rotates pool keys after a rate limit or a rejected key, so a pooled project key could silently bill iO work to a client, or the reverse. `--check` warns if it finds any.
 
 One caveat: an alias is not a hard pin. If you configured a Hermes fallback chain, Hermes can switch provider after an error. Turn fallback off, or use a separate profile, for work that needs strict account separation.
 
@@ -152,10 +161,10 @@ One caveat: an alias is not a hard pin. If you configured a Hermes fallback chai
 <details>
 <summary><b>How the Key Manager knows which key a chat uses</b></summary>
 
-It reads the live route from Hermes' `session.info`: the `provider` (`bonzai` for your personal key, `custom:bonzai-key-<slug>` for a client) and, once the agent runs, a masked `credential_hint`. When that hint matches the stored key, the row shows **verified**. The saved choice per chat is only used to spot drift, never as proof.
+It reads the live route from Hermes' `session.info`: the `provider` (`bonzai` for your personal key, `custom:bonzai-key-<slug>` for a project key) and, once the agent runs, a masked `credential_hint`. When that hint matches the stored key, the row shows **verified**. The saved choice per chat is only used to spot drift, never as proof.
 
 - **Compression:** auto-compression gives a chat a new segment ID. Bindings are stored on the conversation's lineage root through Hermes' public storage API, so the key follows the chat. Branches, subagent and tool chats keep their own key.
-- **Shared keys** are compared on the backend; the UI only receives the other key's name.
+- **Duplicate keys** are compared on the backend; the UI only receives the other key's name.
 - **Switching** waits until the chat is idle, and checks that the chat, profile and gateway didn't change mid-request. A chat from another profile is managed from that profile.
 - **Updates** arrive through Hermes events (`session.info`, `gateway.ready` and the plugin's own change event). A 5-minute safety refresh catches edits made with the CLI or installer: 24 calls an hour, down from 180.
 - **Secrets** stay on the backend. The UI only sees masked keys, and key tests run server-side without echoing the key.

@@ -2,6 +2,7 @@ import {
   atom,
   Button,
   COMPOSER_AREAS,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
   ErrorState,
@@ -74,7 +75,7 @@ function storePending(ctx, value) {
 
 const currentEpoch = () => (typeof gatewayActivationEpoch === "function" ? gatewayActivationEpoch() : null);
 const focusedBusy = () => host.state.busy?.get() !== false;
-const waitForIdle = () => host.notify({ kind: "warning", message: "Wait until this chat is idle before switching client keys." });
+const waitForIdle = () => host.notify({ kind: "warning", message: "Wait until this chat is idle before switching keys." });
 
 const getActiveSessionIdentity = () => ({
   runtimeId: host.state.focusedSessionId.get(),
@@ -510,8 +511,9 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
   }
 }
 
-function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scope, onSelect, onChanged }) {
+function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scope, onSelect, onChanged, onPromote, personalMasked }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmPromote, setConfirmPromote] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [label, setLabel] = useState(entry.label);
   const [working, setWorking] = useState(false);
@@ -537,7 +539,7 @@ function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scop
       if (options.method === "PATCH") {
         setRenaming(false);
         await onChanged();
-        host.notify({ kind: "success", message: "Client name updated." });
+        host.notify({ kind: "success", message: "Project name updated." });
       } else {
         host.notify({
           kind: result?.ok ? "success" : "error",
@@ -590,6 +592,10 @@ function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scop
   const menuItems = [
     { label: "Test key", icon: "pulse", disabled: !allowed || busy || working || !entry.configured,
       onSelect: () => maintain("/credentials/test-stored", { method: "POST", body: { id: entry.slug } }) },
+    ...(entry.kind === "client" && entry.configured && onPromote
+      ? [{ label: "Make personal key", icon: "account", disabled: !allowed || busy || working,
+          onSelect: () => { if (guard()) setConfirmPromote(true); } }]
+      : []),
     ...(entry.renameable
       ? [{ label: "Rename", icon: "edit", disabled: !allowed || busy || working, onSelect: () => { if (guard()) setRenaming(true); } }]
       : []),
@@ -602,7 +608,7 @@ function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scop
   const pills = [
     entry.kind === "default" ? jsx(PanelPill, { tone: "muted", children: "Personal" }, "personal") : null,
     // PanelPill capitalizes every word, so pills carry short generic words; the name lives in the tooltip/notice.
-    sharedWith ? jsx("span", { title: `Same key as ${sharedWith}`, children: jsx(PanelPill, { tone: "warn", children: "Shared key" }) }, "shared") : null,
+    sharedWith ? jsx("span", { title: `Same key as ${sharedWith}`, children: jsx(PanelPill, { tone: "warn", children: "Duplicate key" }) }, "shared") : null,
     !entry.configured ? jsx(PanelPill, { tone: "warn", children: "No key" }, "nokey") : null,
     pendingHere ? jsx(PanelPill, { tone: "warn", children: "Pending" }, "pending") : null,
     active ? jsx(PanelPill, { tone: "good", children: verified ? "In use · verified" : "In use" }, "inuse") : null,
@@ -652,7 +658,7 @@ function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scop
             className: "flex items-center gap-1.5 px-2 pb-1.5 pt-1",
             children: [
               jsx(Input, {
-                "aria-label": `Client name for ${entry.label}`,
+                "aria-label": `Project name for ${entry.label}`,
                 value: label,
                 onChange: (e) => setLabel(e.target.value),
                 onKeyDown: (e) => {
@@ -676,13 +682,23 @@ function KeyRow({ ctx, entry, active, verified, pendingHere, busy, allowed, scop
           })
         : null,
       jsx(ConfirmDialog, {
+        confirmLabel: "Make personal",
+        title: "Make this your personal key?",
+        description: `${entry.label} (${entry.masked ?? "key"}) replaces your personal key${personalMasked ? ` (${personalMasked})` : ""}. `
+          + "New chats and turns bill to it. The old personal key is kept as “iO (previous YYMMDD)”, and chats set to "
+          + `${entry.label} move to iO (Personal).`,
+        onClose: () => setConfirmPromote(false),
+        onConfirm: () => { setConfirmPromote(false); onPromote(entry); },
+        open: confirmPromote,
+      }),
+      jsx(ConfirmDialog, {
         confirmLabel: "Remove",
         description: `Remove “${entry.label}”? Its key is deleted from this Hermes profile. Removal is blocked while any chat has this key selected.`,
         destructive: true,
         onClose: () => setConfirmRemove(false),
         onConfirm: remove,
         open: confirmRemove,
-        title: "Remove client key?",
+        title: "Remove project key?",
       }),
     ],
   });
@@ -714,6 +730,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
   const [adding, setAdding] = useState(false);
   const [newLabel, setNewLabel] = useState("");
   const [newKey, setNewKey] = useState("");
+  const [replacePersonal, setReplacePersonal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState(null);
   const confirmationSessionId = useValue(host.state.focusedSessionId);
@@ -744,6 +761,28 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
     }
   };
 
+  // Replace the personal key with a project key. The old personal key stays as "iO (previous YYMMDD)".
+  const promoteKey = async (entry) => {
+    if (!scopeMatches(getActiveSessionIdentity()) || host.state.connectionId.get() !== connectionId || host.state.profile.get() !== profile) return;
+    if (focusedBusy()) { waitForIdle(); return; }
+    setBusy(true);
+    try {
+      const result = unwrap(await request(ctx, `/credentials/${encodeURIComponent(entry.slug)}/promote`, { method: "POST" }));
+      await refresh();
+      const kept = result?.previous?.label;
+      host.notify({
+        kind: "success",
+        message: kept
+          ? `${entry.label} is now your personal key. The old one is kept as “${kept}”.`
+          : `${entry.label} is now your personal key.`,
+      });
+    } catch (err) {
+      host.notify({ kind: "error", message: `Could not make it your personal key: ${messageOf(err)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const addAndUse = async (e) => {
     // The Manager renders inside the chat composer's <form> (portal events still bubble):
     // never let a key save reach the composer and send the user's draft.
@@ -753,7 +792,8 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
     const initialIdentity = getActiveSessionIdentity();
     if (!scopeMatches(initialIdentity) || host.state.connectionId.get() !== connectionId || host.state.profile.get() !== profile) return;
     if (initialIdentity.runtimeId && focusedBusy()) { waitForIdle(); return; }
-    const label = newLabel.trim();
+    // With "Replace current personal key" the name is optional: the entry becomes the personal key.
+    const label = newLabel.trim() || (replacePersonal ? "New personal key" : "");
     const apiKey = newKey.trim();
     if (!label || !apiKey) return;
     setBusy(true);
@@ -766,6 +806,11 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
       setNewLabel("");
       setNewKey("");
       setAdding(false);
+      if (created && replacePersonal) {
+        setReplacePersonal(false);
+        await promoteKey(created, { quiet: false });
+        return;
+      }
       await refresh();
     } catch (err) {
       host.notify({ kind: "error", message: `Could not add key: ${messageOf(err)}` });
@@ -781,7 +826,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
     ) {
       await switchKey(created, initialIdentity);
     } else if (created) {
-      host.notify({ kind: "success", message: `Added client key “${created.label}”` });
+      host.notify({ kind: "success", message: `Added project key “${created.label}”` });
     }
   };
 
@@ -845,7 +890,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
             }
             if (missing) return notice("warn", "The key for this chat was removed. Pick another key.");
             if (activeEntry?.same_key_as) {
-              return notice("warn", `${activeEntry.label} uses the same key as ${activeEntry.same_key_as.label}, so usage is billed there.`);
+              return notice("warn", `${activeEntry.label} is a duplicate of ${activeEntry.same_key_as.label}, so usage is billed there.`);
             }
             if (pendingSlug) {
               return notice("warn", `Switch to ${entries.find((e) => e.slug === pendingSlug)?.label ?? pendingSlug} is pending. Pick it again when the chat is idle.`);
@@ -879,7 +924,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                     })
                   : null,
               ownerMatchesPluginScope && credentials.isSuccess && entries.length === 0
-                ? jsx(EmptyState, { title: "No keys found", description: "Add a Bonzai client key below." })
+                ? jsx(EmptyState, { title: "No keys found", description: "Add a Bonzai project key below." })
                 : null,
               ownerMatchesPluginScope
                 ? jsx("div", {
@@ -896,6 +941,8 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                         scope: { connectionId, profile },
                         onSelect: switchKey,
                         onChanged: refresh,
+                        onPromote: promoteKey,
+                        personalMasked: entries.find((e) => e.kind === "default")?.masked ?? null,
                       }, entry.slug)
                     ),
                   })
@@ -906,22 +953,22 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
           adding
             ? jsxs("div", {
                 role: "group",
-                "aria-label": "Add Client Key",
+                "aria-label": "Add project key",
                 "data-bonzai-add-form": "true",
                 // Not a <form>: inside the composer a nested form/submit would also send the chat draft.
                 onKeyDown: (e) => {
                   if (e.key !== "Enter" || e.nativeEvent?.isComposing) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  if (ownerMatchesPluginScope && !busy && !chatBusy && newLabel.trim() && newKey.trim()) addAndUse(e);
+                  if (ownerMatchesPluginScope && !busy && !chatBusy && (newLabel.trim() || replacePersonal) && newKey.trim()) addAndUse(e);
                 },
                 className: "flex flex-col gap-2 rounded-lg border border-(--ui-stroke-secondary) bg-card p-2.5",
                 children: [
-                  jsx("span", { className: "text-xs font-semibold text-foreground", children: "Add Client Key" }),
+                  jsx("span", { className: "text-xs font-semibold text-foreground", children: "Add project key" }),
                   jsx(Input, {
                     autoFocus: true,
-                    "aria-label": "Client name",
-                    placeholder: "Client name (e.g. Landal, Heineken)",
+                    "aria-label": "Project name",
+                    placeholder: "Project name (e.g. Landal, Heineken)",
                     value: newLabel,
                     onChange: (e) => setNewLabel(e.target.value),
                   }),
@@ -933,9 +980,17 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                     value: newKey,
                     onChange: (e) => setNewKey(e.target.value),
                   }),
-                  jsx("span", {
-                    className: "text-[11px] text-(--ui-text-tertiary)",
-                    children: "Stored in this profile’s .env; never added to Hermes’ credential pool.",
+                  // Optional: the new key replaces the personal key right away (old one kept as a dated backup).
+                  jsxs("label", {
+                    className: "flex cursor-pointer items-center gap-2 text-[11px] text-(--ui-text-secondary)",
+                    children: [
+                      jsx(Checkbox, {
+                        "aria-label": "Replace current personal key",
+                        checked: replacePersonal,
+                        onCheckedChange: (value) => setReplacePersonal(value === true),
+                      }),
+                      "Replace current personal key",
+                    ],
                   }),
                   jsxs("div", {
                     className: "mt-1 flex justify-end gap-1.5",
@@ -948,6 +1003,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                           setAdding(false);
                           setNewLabel("");
                           setNewKey("");
+                          setReplacePersonal(false);
                         },
                         children: "Cancel",
                       }),
@@ -955,8 +1011,8 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                         size: "xs",
                         type: "button",
                         onClick: addAndUse,
-                        disabled: !ownerMatchesPluginScope || busy || chatBusy || !newLabel.trim() || !newKey.trim(),
-                        children: busy ? "Saving…" : identity.runtimeId ? "Save & Use" : "Save",
+                        disabled: !ownerMatchesPluginScope || busy || chatBusy || (!newLabel.trim() && !replacePersonal) || !newKey.trim(),
+                        children: busy ? "Saving…" : replacePersonal ? "Save as personal" : identity.runtimeId ? "Save & Use" : "Save",
                       }),
                     ],
                   }),
@@ -968,7 +1024,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                   disabled: busy,
                   onClick: () => { if (scopeMatches(getActiveSessionIdentity())) setAdding(true); },
                   className: "row-hover flex w-full items-center gap-2 rounded-md py-1.5 pl-2.5 pr-2 text-left text-[0.78rem] text-(--ui-text-tertiary) hover:text-foreground",
-                  children: [jsx(icons.Plus, { className: "size-3.5" }), "Add client key"],
+                  children: [jsx(icons.Plus, { className: "size-3.5" }), "Add project key"],
                 })
               : null,
         ],
@@ -1051,7 +1107,7 @@ function SessionRowKeyBadge({ sessionId }) {
 export default {
   id: PLUGIN_ID,
   name: "Bonzai Key Manager",
-  description: "Select and manage Bonzai client API keys per chat session.",
+  description: "Select and manage Bonzai API keys per chat: your personal key or a project key.",
   defaultEnabled: true,
   register(ctx) {
     const saved = ctx.storage?.get(PENDING_STORAGE_KEY, {});
@@ -1082,8 +1138,8 @@ export default {
         area: PALETTE_AREA,
         data: {
           id: `${PLUGIN_ID}.focus`,
-          label: "Bonzai: Select client key",
-          keywords: ["bonzai", "client", "keys", "billing", "io"],
+          label: "Bonzai: Select project key",
+          keywords: ["bonzai", "project", "client", "keys", "billing", "io", "personal"],
           run: () => host.navigate(pluginSettingsHref(`${PLUGIN_ID}:keys`)),
         },
       },

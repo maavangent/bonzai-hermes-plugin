@@ -101,7 +101,7 @@ export async function rest(path, options = {}) {
   if (path === '/sessions') return { sessions: structuredClone(state.sessions), lineage: structuredClone(state.lineage) };
   if (path === '/credentials' && method === 'POST') {
     if (state.saveDelay) await new Promise(r => setTimeout(r, state.saveDelay));
-    const credential = { slug: 'new-client', label: options.body.label, masked: 'sk-new...4321', configured: true, removable: true, renameable: true };
+    const credential = { slug: 'new-client', label: options.body.label, kind: 'client', masked: 'sk-new...4321', configured: true, removable: true, renameable: true };
     state.credentials.push(credential);
     return { credential };
   }
@@ -115,6 +115,16 @@ export async function rest(path, options = {}) {
     return { slug: options.body.slug };
   }
   if (path === '/credentials/test-stored') return { ok: true, status: 200 };
+  if (path.endsWith('/promote') && method === 'POST') {
+    // Mirrors the backend: entry becomes the personal key, old personal key kept as a dated backup.
+    const slug = path.split('/')[2];
+    const promoted = state.credentials.find(c => c.slug === slug);
+    const personal = state.credentials.find(c => c.slug === 'io');
+    state.credentials = state.credentials.filter(c => c.slug !== slug);
+    state.credentials.push({ slug: 'io-previous-261207', label: 'iO (previous 261207)', kind: 'client', masked: personal.masked, configured: true, removable: true, renameable: true });
+    personal.masked = promoted.masked;
+    return { personal: { label: 'iO (Personal)', masked: promoted.masked }, previous: { slug: 'io-previous-261207', label: 'iO (previous 261207)' } };
+  }
   if (method === 'DELETE' && state.deleteError) throw new Error(state.deleteError);
   if (method === 'PATCH') {
     const credential = state.credentials.find(e => path.endsWith('/' + e.slug));
@@ -192,6 +202,10 @@ export function EmptyState({ title, description }) { return React.createElement(
 export const ErrorState = EmptyState;
 export function ConfirmDialog({ open, onConfirm, onClose, title, description, confirmLabel }) {
   return open ? React.createElement('div', { role: 'dialog' }, title, description, React.createElement('button', { onClick: onConfirm }, confirmLabel), React.createElement('button', { onClick: onClose }, 'Cancel')) : null;
+}
+// Radix Checkbox: a role=checkbox button toggling onCheckedChange.
+export function Checkbox({ checked, onCheckedChange, ...props }) {
+  return React.createElement('button', { type: 'button', role: 'checkbox', 'aria-checked': Boolean(checked), ...props, onClick: () => onCheckedChange?.(!checked) });
 }
 export function PanelPill({ children, tone = 'muted' }) { return React.createElement('span', { 'data-pill-tone': tone }, children); }
 export function PanelSectionLabel({ children }) { return React.createElement('div', { 'data-section-label': 'true' }, children); }
