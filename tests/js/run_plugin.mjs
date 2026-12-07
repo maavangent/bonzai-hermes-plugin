@@ -305,6 +305,11 @@ await scenario('add-as-personal', () => {}, async () => {
 });
 const composerKey = registered.find(i => i.id === 'composer-key');
 const rowBadge = registered.find(i => i.id === 'session-key-badge');
+await scenario('draft-chat', () => sdk.setFocused(null, null), () => click('Use Landal'));
+await scenario('backend-without-version', () => { sdk.setBackendVersion(null); sdk.missingRoutes('/route'); }, () => click('Use Landal'));
+await scenario('backend-old-version', () => sdk.setBackendVersion('3.1.1'));
+await scenario('backend-restart-button', () => sdk.setBackendVersion('3.1.1'), () => click('Restart backend'));
+await scenario('backend-current', () => {});
 await scenario('session-row-badges', () => {
   sdk.setSessions({ 'stored-chat-1': 'landal', 'stored-chat-2': 'io' });
 }, async () => {}, () => jsx(Fragment, {

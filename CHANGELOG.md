@@ -1,5 +1,17 @@
 # Changelog
 
+## Provider 2.12.2 / Key Manager 3.1.2 (2026-12-07)
+
+### Fixes
+
+- **Updates no longer leave an old backend running.** The installer now restarts a running Hermes gateway after installing. Before this, Hermes loaded the new Desktop UI while the gateway kept the old Key Manager, and switching keys failed with `404: {"detail":"Not Found"}`. If the restart can't run, the installer tells you to run `hermes gateway restart`.
+- **The UI detects an outdated backend.** A new `GET /version` route reports the Key Manager the backend actually loaded. On a mismatch, or on Hermes' bare 404 from a backend too old to have `/version`, the chip shows **Restart Hermes** and the key list offers **Restart backend** in place of the raw error.
+- **Clear message in a ⌘N draft.** A chat opened with ⌘N / Ctrl+N or **New session** has no session until the first message, so there's nothing to switch. The chip now says **New chat** and points you to ⌘T / Ctrl+T, which creates the chat right away.
+
+### Docs
+
+- README: why to open new chats with ⌘T, how ⌘N drafts bill their first message, and why `hermes gateway restart` is part of an update.
+
 ## Provider 2.12.1 / Key Manager 3.1.1 (2026-12-07)
 
 - **Luna 6.0 (`gpt-6-luna`) is the new default** for fresh installs, the `io` alias on a fresh setup, and new project keys (app, wizard and `--add-alias`). Existing model choices, aliases and project keys are left as they are.

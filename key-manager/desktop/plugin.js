@@ -31,6 +31,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
 const PLUGIN_ID = "bonzai-key-manager";
+// The backend version this UI was built with. Hermes reloads this file from disk right after an
+// install, but keeps the old backend router until the gateway restarts; a mismatch means "restart".
+const BACKEND_VERSION = "3.1.2";
+const VERSION_QUERY_KEY = [PLUGIN_ID, "backend-version"];
+const OUTDATED_MESSAGE =
+  "The Key Manager backend is out of date. Quit Hermes, run 'hermes gateway restart', then reopen Hermes.";
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
+const NEW_TAB_SHORTCUT = IS_MAC ? "⌘T" : "Ctrl+T";
+const DRAFT_HINT =
+  `This new chat has not started yet, so it has no key to switch. Open new chats with ${NEW_TAB_SHORTCUT} to pick a key `
+  + "before your first message. Here, the first message uses the model picker's group (plain Bonzai = iO (Personal)).";
 const PROVIDER = "bonzai";
 const CLIENT_PROVIDER_PREFIX = "custom:bonzai-key-";
 const DEFAULT_SLUG = "io";
@@ -136,15 +147,26 @@ function hintFromMasked(masked) {
   return `${masked.slice(0, 4)}...${masked.slice(-4)}`;
 }
 
+// Hermes' plugin-route fallback answers an unknown path with a bare `{"detail":"Not Found"}`.
+// Our own 404s always carry a specific detail, so a bare one means the loaded backend predates the route.
+function isBareNotFound(error) {
+  return /^404:\s*\{\s*"detail"\s*:\s*"Not Found"\s*\}\s*$/.test(messageOf(error).trim());
+}
+
 async function request(ctx, path, options) {
   try {
     return await ctx.rest(path, options);
   } catch (error) {
+    if (isBareNotFound(error)) {
+      const outdated = new Error(OUTDATED_MESSAGE);
+      outdated.backendOutdated = true;
+      throw outdated;
+    }
     throw new Error(messageOf(error));
   }
 }
 
-export function resolveSessionKeyState({ ownerMatchesPluginScope, runtimeSessionId, info, entries, selectedSlug, pending, credentialsLoaded }) {
+export function resolveSessionKeyState({ ownerMatchesPluginScope, runtimeSessionId, info, entries, selectedSlug, pending, credentialsLoaded, backendOutdated = false }) {
   const labelFor = (slug) => entries.find((entry) => entry.slug === slug)?.label ?? slug;
   const missing = Boolean(selectedSlug && credentialsLoaded && !entries.some((entry) => entry.slug === selectedSlug));
   const selectedLabel = selectedSlug ? labelFor(selectedSlug) : null;
@@ -185,9 +207,13 @@ export function resolveSessionKeyState({ ownerMatchesPluginScope, runtimeSession
   if (!ownerMatchesPluginScope) {
     statusLabel = "Open the owning profile";
     chipLabel = "Switch profile";
+  } else if (backendOutdated) {
+    tone = "bad";
+    statusLabel = "Backend out of date · restart Hermes";
+    chipLabel = "Restart Hermes";
   } else if (!runtimeSessionId) {
-    statusLabel = "Open a chat";
-    chipLabel = "No chat";
+    statusLabel = `New chat · use ${NEW_TAB_SHORTCUT} to pick a key first`;
+    chipLabel = "New chat";
   } else if (pending) {
     tone = "warn";
     statusLabel = `Pending · ${pending.label}`;
@@ -233,6 +259,7 @@ export function resolveSessionKeyState({ ownerMatchesPluginScope, runtimeSession
     hintMismatch,
     hintMismatchIsDefault,
     verified,
+    backendOutdated,
     pendingSlug: pending?.slug ?? null,
   };
 }
@@ -265,6 +292,25 @@ function useKeyState(ctx, { poll = false } = {}) {
     staleTime: 30_000,
     enabled: ownerMatchesPluginScope,
   });
+  // Which Key Manager the running backend loaded. No timer: gateway.ready (a restart) and
+  // window focus refetch it, which is exactly when the answer can change.
+  const backendVersion = useQuery({
+    queryKey: [...VERSION_QUERY_KEY, ...scopeKey],
+    queryFn: async () => {
+      try {
+        return { version: unwrap(await request(ctx, "/version"))?.version ?? null };
+      } catch (error) {
+        if (error?.backendOutdated) return { version: null, outdated: true };
+        throw error;
+      }
+    },
+    refetchOnWindowFocus: true,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const backendOutdated = Boolean(
+    backendVersion.data && (backendVersion.data.outdated || backendVersion.data.version !== BACKEND_VERSION)
+  );
 
   const entries = useMemo(() => credentialsFrom(credentials.data), [credentials.data]);
   const sessionMap = useMemo(() => sessionMapFrom(sessions.data), [sessions.data]);
@@ -317,6 +363,7 @@ function useKeyState(ctx, { poll = false } = {}) {
       client.invalidateQueries({ queryKey: [...QUERY_KEY, ...scopeKey] });
       client.invalidateQueries({ queryKey: [...SESSIONS_QUERY_KEY, ...scopeKey] });
       client.invalidateQueries({ queryKey: [...INFO_QUERY_KEY, ...scopeKey] });
+      client.invalidateQueries({ queryKey: [...VERSION_QUERY_KEY, ...scopeKey] });
     };
     const unsubChanged = host.onEvent(CHANGED_EVENT, () => {
       client.invalidateQueries({ queryKey: [...QUERY_KEY, ...scopeKey] });
@@ -372,6 +419,7 @@ function useKeyState(ctx, { poll = false } = {}) {
     selectedSlug,
     pending,
     credentialsLoaded: credentials.isSuccess,
+    backendOutdated,
   });
 
   return {
@@ -420,7 +468,10 @@ async function setKeyForFocusedSession(ctx, entry, expectedIdentity, onConfirmat
     return;
   }
   if (!initialIdentity.runtimeId || !initialIdentity.storedId || !initialIdentity.owner) {
-    host.notify({ kind: "warning", message: "Open a chat first, then pick a key for it." });
+    host.notify({
+      kind: "warning",
+      message: `This new chat has not started yet. Open new chats with ${NEW_TAB_SHORTCUT} to pick a key before your first message.`,
+    });
     return;
   }
   if (focusedBusy()) { waitForIdle(); return; }
@@ -724,6 +775,7 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
     verified,
     pendingSlug,
     inactive,
+    backendOutdated,
   } = useKeyState(ctx, { poll: false });
 
   const scopedQueryKey = (prefix) => [...prefix, connectionId ?? null, profile ?? null];
@@ -877,6 +929,14 @@ function Manager({ ctx, onSwitched, maxHeight = null }) {
                 children: [jsx("span", { children: text }), action ?? null],
               });
             if (!ownerMatchesPluginScope) return null;
+            if (backendOutdated) {
+              return notice("bad", OUTDATED_MESSAGE, typeof host.restartGateway === "function"
+                ? jsx(Button, { type: "button", size: "xs", variant: "outline",
+                    disabled: chatBusy, onClick: () => host.restartGateway(),
+                    children: "Restart backend" })
+                : null);
+            }
+            if (!identity.runtimeId) return notice("warn", DRAFT_HINT);
             if (drifted && rebindEntry) {
               return notice("warn", `This chat now runs on ${activeLabelShort}, not ${selectedLabel}.`,
                 jsx(Button, { type: "button", size: "xs", variant: "outline",

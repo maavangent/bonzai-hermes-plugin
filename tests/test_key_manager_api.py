@@ -60,6 +60,11 @@ def _pool_rows(home: Path) -> list:
     return json.loads(path.read_text()).get("credential_pool", {}).get("bonzai", [])
 
 
+def test_version_reports_the_loaded_backend(api):
+    module, client, _ = api
+    assert client.get("/version").json() == {"version": module.PLUGIN_VERSION}
+
+
 def test_list_returns_secret_free_default_key(api):
     _module, client, _home = api
 

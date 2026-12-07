@@ -40,6 +40,8 @@ from hermes_constants import get_hermes_home
 from pydantic import BaseModel, Field, field_validator
 
 PLUGIN_ID = "bonzai-key-manager"
+# Must match plugin.yaml, dashboard/manifest.json and BACKEND_VERSION in desktop/plugin.js.
+PLUGIN_VERSION = "3.1.2"
 PROVIDER = "bonzai"
 CHECK_URL = "https://api-v2.bonzai.iodigital.com/v1/models"
 BONZAI_BASE_URL = "https://api-v2.bonzai.iodigital.com"
@@ -376,6 +378,12 @@ class SetSessionKeyRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Routes: keys
 # ---------------------------------------------------------------------------
+
+@router.get("/version")
+def backend_version() -> dict:
+    """The version of the code this backend process loaded (not what is on disk)."""
+    return {"version": PLUGIN_VERSION}
+
 
 @router.get("/credentials")
 def list_credentials() -> dict:

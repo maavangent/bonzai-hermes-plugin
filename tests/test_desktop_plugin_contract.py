@@ -430,3 +430,33 @@ def test_ui_says_project_key_and_hides_storage_details():
     assert not [text for text in visible if "client" in text.lower() and "key" in text.lower()], visible
     assert "credential pool" not in source.split("export default")[0].split("function KeyRow")[1]
     assert "Make personal key" in source and "Replace current personal key" in source
+
+
+def test_draft_chat_explains_the_new_tab_shortcut_instead_of_failing(report):
+    s = scenario(report, "draft-chat")
+    assert "has not started yet" in s["text"] and "T to pick a key" in s["text"]
+    assert any(n["kind"] == "warning" and "T to pick a key" in n["message"] for n in s["notices"])
+    assert not mutations(s)
+
+
+def test_backend_without_version_route_is_reported_as_outdated(report):
+    s = scenario(report, "backend-without-version")
+    assert "backend is out of date" in s["text"] and "hermes gateway restart" in s["text"]
+    # The raw Hermes fallback 404 never reaches the user.
+    assert not any("Not Found" in n["message"] for n in s["notices"])
+    assert any("out of date" in n["message"] for n in s["notices"])
+
+
+def test_backend_version_mismatch_offers_a_restart(report):
+    assert "backend is out of date" in scenario(report, "backend-old-version")["text"]
+    assert {"via": "restart-gateway"} in scenario(report, "backend-restart-button")["calls"]
+    assert "out of date" not in scenario(report, "backend-current")["text"]
+
+
+def test_ui_and_backend_versions_match_the_manifests():
+    import re
+    ui = re.search(r'const BACKEND_VERSION = "([^"]+)"', PLUGIN.read_text(encoding="utf-8")).group(1)
+    api = re.search(r'PLUGIN_VERSION = "([^"]+)"', (REPO / "key-manager/dashboard/plugin_api.py").read_text()).group(1)
+    manifest = json.loads((REPO / "key-manager/dashboard/manifest.json").read_text())["version"]
+    plugin_yaml = re.search(r"^version: (\S+)", (REPO / "key-manager/plugin.yaml").read_text(), re.M).group(1)
+    assert ui == api == manifest == plugin_yaml

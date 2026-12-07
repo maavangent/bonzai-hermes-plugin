@@ -4,7 +4,7 @@ Use iO's [Bonzai](https://bonzai.iodigital.com/) models in Hermes, and bill each
 
 | | |
 |---|---|
-| **Versions** | Provider 2.12.1 · Key Manager 3.1.1 |
+| **Versions** | Provider 2.12.2 · Key Manager 3.1.2 |
 | **Requires** | Hermes ≥ 0.23.3 on macOS, Linux or Windows |
 | **Contains** | Bonzai model provider, installer, Key Manager (backend + Desktop UI) |
 
@@ -19,7 +19,7 @@ You need Hermes Desktop ([download](https://hermes-agent.nousresearch.com/)) and
 1. [Download the ZIP](https://github.com/maavangent/bonzai-hermes-plugin/archive/refs/heads/main.zip) and unzip it.
 2. Double-click the launcher: `Install-Bonzai-Model-Provider.command` (macOS) or `Install-Bonzai-Model-Provider.cmd` (Windows).
 3. Choose **Install / Update Bonzai** and paste your key when asked.
-4. Quit and reopen Hermes Desktop.
+4. Quit and reopen Hermes Desktop. If the installer says it could not restart the gateway, run `hermes gateway restart` in a terminal before you reopen.
 
 **With Git**
 
@@ -48,6 +48,19 @@ Next to the model picker sits the **Bonzai key** chip. Click it:
 - **⋮ menu per row** (or right-click): **Test key**, **Make personal key**, **Rename**, **Remove**. Your personal key can only be tested.
 - **+ Add project key** at the bottom of the list. Tick **Replace current personal key** to make the new key your personal key straight away.
 
+### New chats: use ⌘T (Ctrl+T)
+
+To bill a chat to a project key from its very first message, open it with **⌘T** (Windows/Linux: **Ctrl+T**), then pick the key before you type.
+
+| How you open the chat | Can you pick a key right away? |
+|---|---|
+| **⌘T / Ctrl+T**, or the **+** in the tab bar | **Yes.** Hermes creates the chat immediately, so the chip works. |
+| **⌘N / Ctrl+N**, or **New session** in the sidebar | **No.** This is a draft. Hermes only creates the chat when you send the first message, so the chip shows **New chat** and has nothing to switch yet. |
+
+In a ⌘N draft, the first message follows the model picker: a model from **Bonzai · ACME** bills ACME, plain **Bonzai** bills iO (Personal). After that first message you can switch keys as usual.
+
+Prefer ⌘N? Rebind it in **Settings → Keyboard shortcuts**: give *New session tab* the ⌘N shortcut and remove it from *New session*. Plugins can't change this core shortcut for you.
+
 A notice only appears when something needs your attention:
 
 | Notice | What happened | What to do |
@@ -56,6 +69,8 @@ A notice only appears when something needs your attention:
 | *Key mismatch* | The live credential is not the key you chose | Pick the key again, or start a new chat |
 | *Duplicate key* | This project key is identical to your personal key (or another project's), so usage lands there | Get a separate key for the project |
 | *Pending* | Hermes deferred the switch because the chat was busy | Pick the key again once the chat is idle |
+| *Key Manager backend is out of date* (chip: **Restart Hermes**) | Hermes loaded the new UI, but the backend still runs the old Key Manager. Switching then fails with `404: {"detail":"Not Found"}` | Click **Restart backend**, or quit Hermes, run `hermes gateway restart` and reopen |
+| *This new chat has not started yet* (chip: **New chat**) | You're in a ⌘N draft | Open the chat with ⌘T instead, or switch after the first message |
 
 You'll also find your keys here:
 
@@ -111,9 +126,11 @@ Run the installer again. It's safe on an existing install: keys, aliases and you
 
 1. Update Hermes Desktop first (≥ 0.23.3).
 2. Get the new version: a fresh ZIP, or `git pull --ff-only` in your checkout.
-3. Run the launcher → **Install / Update Bonzai** → **Keep as default iO key**.
-4. Quit and reopen Hermes Desktop.
+3. Run the launcher → **Install / Update Bonzai** → **Keep as default iO key**. The installer restarts a running Hermes gateway so the new backend loads.
+4. Quit and reopen Hermes Desktop. If the installer couldn't restart the gateway, run `hermes gateway restart` first.
 5. Quick test in a short chat: switch personal → project → personal. The model shouldn't change.
+
+**Why the restart matters:** Hermes reloads the Key Manager UI from disk straight away, but the backend keeps the old code until the gateway restarts. Quitting Hermes Desktop alone isn't always enough, because the gateway can keep running in the background. A new UI on an old backend shows *Key Manager backend is out of date* and key switching fails with a 404.
 
 **Broken install?** One command for macOS / Linux:
 

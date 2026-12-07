@@ -888,6 +888,51 @@ def migrate_legacy_pool_entries() -> int:
     return moved
 
 
+def _hermes_cli() -> list[str] | None:
+    """argv prefix for the Hermes CLI: the `hermes` launcher, else Hermes' Python."""
+    launcher = shutil.which("hermes")
+    if launcher:
+        return [launcher]
+    python = _find_hermes_python()
+    return [str(python), "-m", "hermes_cli.main"] if python else None
+
+
+def restart_running_gateway() -> bool:
+    """Restart a running Hermes gateway so it loads the new Key Manager backend.
+
+    Hermes reloads the Desktop UI from disk but mounts the backend router only
+    once, when the process starts. Without a restart the new UI talks to the old
+    routes and key switching fails with a bare 404. Returns True only when a
+    running gateway was restarted; never raises.
+    """
+    if os.environ.get("BONZAI_SKIP_GATEWAY_RESTART") == "1":
+        return False
+    cli = _hermes_cli()
+    if cli is None:
+        return False
+    try:
+        status = subprocess.run(
+            [*cli, "gateway", "status"], capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    output = f"{status.stdout}\n{status.stderr}"
+    if "Gateway is running" not in output:
+        return False
+    log(f"{INFO}Restarting the Hermes gateway to load the new Key Manager backend...")
+    try:
+        # Not captured: Hermes may ask to interrupt live chats, and the user must see that.
+        result = subprocess.run([*cli, "gateway", "restart"], timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"{WARN}Gateway restart failed: {exc}")
+        return False
+    if result.returncode != 0:
+        log(f"{WARN}Gateway restart did not complete (exit {result.returncode}).")
+        return False
+    log(f"{OK}Gateway restarted")
+    return True
+
+
 def do_install(interactive: bool = False) -> None:
     log("Installing Bonzai Hermes plugin...")
     _load_config()  # Fail before replacing any installed files.
@@ -924,11 +969,17 @@ def do_install(interactive: bool = False) -> None:
 
     configure_bonzai_defaults(api_key=api_key)
 
+    restarted = restart_running_gateway()
+
     log("")
     log("====================================================")
     log(f"{OK}Installation complete!")
     log("====================================================")
-    log("Restart Hermes Desktop (or run 'hermes gateway restart').")
+    if restarted:
+        log("The Hermes backend now runs the new Key Manager. Quit and reopen Hermes Desktop.")
+    else:
+        log("Quit Hermes Desktop, run 'hermes gateway restart', then reopen Hermes Desktop.")
+        log("   Without the restart the backend keeps the old Key Manager and key switching fails (404).")
     log("Use the Bonzai key button next to the model picker in chat, or '/model io'.")
     log("Run 'python install.py --check' to verify configuration.")
 
@@ -953,7 +1004,7 @@ def do_uninstall() -> None:
     clear_cache()
 
     log("")
-    log("Uninstall complete. Restart Hermes (or 'hermes gateway restart').")
+    log("Uninstall complete. Quit Hermes Desktop, run 'hermes gateway restart', then reopen it.")
 
 
 def do_update() -> None:

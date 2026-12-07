@@ -41,9 +41,9 @@ def test_provider_manifest_declares_v2_metadata():
     assert provider["api_version"] == 1
     assert provider["license"] == "MIT"
     assert provider["homepage"] == "https://github.com/maavangent/bonzai-hermes-plugin"
-    assert provider["version"] == "2.12.1"
-    assert km["version"] == "3.1.1"
-    assert dashboard["version"] == "3.1.1"
+    assert provider["version"] == "2.12.2"
+    assert km["version"] == "3.1.2"
+    assert dashboard["version"] == "3.1.2"
 
 
 def load_installer(home: Path):
@@ -846,3 +846,48 @@ def test_check_flags_a_stale_installed_copy(env):
     assert installer.stale_installed_files() == ["desktop-plugins/bonzai-key-manager/plugin.js"]
     assert installer.do_check() == 1
 
+
+
+class _Run:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout, self.stderr, self.returncode = stdout, "", returncode
+
+
+def _fake_gateway(monkeypatch, installer, status_text, restart_code=0):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[-1])
+        return _Run(status_text) if argv[-1] == "status" else _Run(returncode=restart_code)
+
+    monkeypatch.delenv("BONZAI_SKIP_GATEWAY_RESTART", raising=False)
+    monkeypatch.setattr(installer, "_hermes_cli", lambda: ["hermes"])
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    return calls
+
+
+def test_install_restarts_a_running_gateway_so_the_new_backend_loads(tmp_path, monkeypatch):
+    installer = load_installer(tmp_path)
+    calls = _fake_gateway(monkeypatch, installer, "✓ Gateway is running (PID: 1)")
+    assert installer.restart_running_gateway() is True
+    assert calls == ["status", "restart"]
+
+
+def test_install_leaves_a_stopped_gateway_alone(tmp_path, monkeypatch):
+    installer = load_installer(tmp_path)
+    calls = _fake_gateway(monkeypatch, installer, "✗ Gateway is not running")
+    assert installer.restart_running_gateway() is False
+    assert calls == ["status"]
+
+
+def test_failed_gateway_restart_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    installer = load_installer(tmp_path)
+    _fake_gateway(monkeypatch, installer, "✓ Gateway is running (PID: 1)", restart_code=1)
+    assert installer.restart_running_gateway() is False
+    assert "did not complete" in capsys.readouterr().out
+
+
+def test_install_tells_the_user_to_restart_when_it_could_not(tmp_path, monkeypatch, capsys):
+    installer = load_installer(tmp_path)
+    installer.do_install()
+    assert "hermes gateway restart" in capsys.readouterr().out

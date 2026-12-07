@@ -34,6 +34,8 @@ export function reset() {
     switchDelay: 0,
     saveDelay: 0,
     sessionSaveError: null,
+    backendVersion: '3.1.2',
+    missingRoutes: [],
   };
   storageData.clear(); calls.length = 0; notices.length = 0; buttons.clear(); queries.clear();
   for (const a of localAtoms) a.set({});
@@ -60,6 +62,9 @@ export const failRpc = message => { state.rpcError = message; };
 export const failSessionSave = message => { state.sessionSaveError = message; };
 export const rpcResult = result => { state.rpcResult = result; };
 export const failDelete = message => { state.deleteError = message; };
+// Simulate a backend that loaded an older Key Manager: unknown paths get Hermes' bare 404.
+export const setBackendVersion = version => { state.backendVersion = version; };
+export const missingRoutes = (...suffixes) => { state.missingRoutes = suffixes; };
 export const emit = event => { for (const entry of events) { if (!entry.type || entry.type === event.type) entry.fn(event); } };
 export const eventCount = () => events.size;
 const readableAtom = read => ({ get: read, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); } });
@@ -74,6 +79,7 @@ export const host = {
     profile: readableAtom(() => state.profile),
   },
   notify: notice => notices.push(notice),
+  restartGateway: async () => { calls.push({ via: 'restart-gateway' }); return true; },
   navigate: path => calls.push({ via: 'navigate', path }),
   profileRoutes: async () => { calls.push({ via: 'routes' }); return state.routes; },
   requestProfile: async (route, method, params) => {
@@ -94,6 +100,11 @@ export const host = {
 export async function rest(path, options = {}) {
   const method = options.method ?? 'GET';
   calls.push({ via: 'rest', path, method, body: options.body ?? null });
+  if (state.missingRoutes.some(suffix => path.endsWith(suffix))) throw new Error('404: {"detail":"Not Found"}');
+  if (path === '/version') {
+    if (!state.backendVersion) throw new Error('404: {"detail":"Not Found"}');
+    return { version: state.backendVersion };
+  }
   if (path === '/credentials' && method === 'GET') return { credentials: structuredClone(state.credentials) };
   if (path === '/lineage' && method === 'POST') {
     return { roots: Object.fromEntries(options.body.ids.map(id => [id, state.lineageRoots[id] ?? state.lineage[id] ?? id])) };
